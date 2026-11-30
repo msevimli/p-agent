@@ -122,6 +122,13 @@
                 </svg>
                 <span>Channels</span>
               </button>
+              <button id="webhooksBtn" class="sidebar-tool-item" title="HTTP webhooks: trigger the agent + outbound event notifications">
+                <svg class="fs-ic" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round"
+                    d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                </svg>
+                <span>Webhooks</span>
+              </button>
               <button id="systemBtn" class="sidebar-tool-item" title="View and edit the active system prompt">
                 <svg class="fs-ic" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round"
@@ -1135,6 +1142,133 @@
 
         </div>
       </main><!-- /channelsView -->
+
+      <!-- ===== Webhooks view ===== -->
+      <main id="webhooksView" class="view-panel hidden flex-1 flex flex-col min-h-0 overflow-hidden">
+        <!-- top bar: back to chat + title + add/refresh -->
+        <div class="fe-topbar shrink-0">
+          <button id="webhooksBackChat" class="fe-btn-back" title="Back to chat">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
+            </svg>
+            <span>Chat</span>
+          </button>
+          <div class="fe-view-title">Webhooks</div>
+          <button id="webhooksAddBtn" class="fe-action-btn" title="Create an inbound trigger or outbound notification">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" d="M12 5v14M5 12h14" />
+            </svg>
+            <span>New webhook</span>
+          </button>
+          <button id="webhooksRefresh" class="fe-btn-back" title="Refresh webhooks">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round"
+                d="M4 4v6h6M20 20v-6h-6M20 9a8 8 0 0 0-14.5-3M4 15a8 8 0 0 0 14.5 3" />
+            </svg>
+            <span>Refresh</span>
+          </button>
+        </div>
+        <div class="px-4 sm:px-6 py-2.5 max-w-3xl mx-auto shrink-0 w-full">
+          <p class="text-[13px] text-gray-500 dark:text-gray-400">
+            <strong>Inbound</strong> webhooks let external systems (CI, GitHub, cron…)
+            trigger agent runs with a signed <code class="sc-code">POST /api/webhooks/&lt;slug&gt;</code>
+            request. <strong>Outbound</strong> webhooks notify your URLs when agent tasks
+            complete or fail (HMAC-signed, with retries). Secrets live in
+            <code class="sc-code">.env</code> — never in state files — and can be rotated at any time.
+          </p>
+        </div>
+        <!-- body: webhook cards + recent deliveries -->
+        <div id="webhooksList" class="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 pb-6 max-w-3xl mx-auto w-full">
+          <div id="webhooksListLoading" class="fe-muted hidden">Loading webhooks…</div>
+          <div class="wh-section-title">⬇ Inbound endpoints</div>
+          <div id="webhooksInboundList"></div>
+          <div class="wh-section-title">⬆ Outbound notifications</div>
+          <div id="webhooksOutboundList"></div>
+          <div class="wh-section-title">Recent deliveries</div>
+          <div id="webhooksDeliveriesList"></div>
+        </div>
+      </main><!-- /webhooksView -->
+
+      <!-- ===== Webhook editor modal ===== -->
+      <div id="webhookModal" class="modal-backdrop hidden">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="webhookModalTitle">
+          <div class="modal-head">
+            <h3 id="webhookModalTitle" class="modal-title">New webhook</h3>
+            <button id="webhookModalClose" class="modal-close" title="Close">&times;</button>
+          </div>
+          <form id="webhookForm" class="modal-body">
+            <input type="hidden" id="webhookId" />
+            <div class="modal-field">
+              <label for="whKindSelect">Type</label>
+              <select id="whKindSelect" class="modal-select">
+                <option value="inbound">Inbound — external services trigger the agent</option>
+                <option value="outbound">Outbound — notify a URL about agent events</option>
+              </select>
+            </div>
+            <div class="modal-field">
+              <label for="whName">Name</label>
+              <input id="whName" required placeholder="e.g. CI deploy notifications" autocomplete="off" />
+            </div>
+            <div class="modal-field">
+              <label for="whDesc">Description <span class="field-hint">(optional)</span></label>
+              <input id="whDesc" placeholder="What this endpoint is for" autocomplete="off" />
+            </div>
+            <div class="modal-field hidden" data-wh="inbound">
+              <label for="whSlug">Endpoint slug</label>
+              <input id="whSlug" placeholder="ci-deploys (blank = from name)" autocomplete="off" />
+              <p class="auto-hint">The trigger URL is
+                <code class="sc-code">POST /api/webhooks/&lt;slug&gt;</code>. The slug is set once
+                and cannot be changed later.</p>
+            </div>
+            <div class="modal-field hidden" data-wh="inbound">
+              <label for="whPromptTemplate">Prompt template <span class="field-hint">(optional)</span></label>
+              <textarea id="whPromptTemplate" rows="3" spellcheck="false"
+                placeholder='e.g.  Handle {{event}} on {{context.repo}}: {{message}}'></textarea>
+              <p class="auto-hint">Placeholders pull from the payload:
+                <code class="sc-code">{{event}}</code>, <code class="sc-code">{{message}}</code>,
+                <code class="sc-code">{{context.repo}}</code>, <code class="sc-code">{{raw}}</code>.
+                Blank = structured fields are used automatically.</p>
+            </div>
+            <div class="modal-field hidden" data-wh="inbound">
+              <label for="whSessionTemplate">Session id <span class="field-hint">(optional)</span></label>
+              <input id="whSessionTemplate" placeholder="e.g. wh-{{context.repo}} — blank = new chat per delivery" autocomplete="off" />
+            </div>
+            <div class="modal-field hidden" data-wh="inbound">
+              <label for="whMaxTokens">Max tokens <span class="field-hint">(optional)</span></label>
+              <input id="whMaxTokens" type="number" min="16" max="8192" step="16" value="2048" autocomplete="off" />
+            </div>
+            <div class="modal-field hidden" data-wh="outbound">
+              <label for="whUrl">Receiver URL</label>
+              <input id="whUrl" placeholder="https://your-service.example/hooks/agent" autocomplete="off" />
+              <p class="auto-hint">Payloads are JSON with
+                <code class="sc-code">X-PAgent-Event</code> + <code class="sc-code">X-PAgent-Signature</code>
+                headers. Retried up to 3 times with backoff; a down receiver never blocks the agent.</p>
+            </div>
+            <div class="modal-field hidden" data-wh="outbound">
+              <label>Events</label>
+              <label class="wh-check"><input type="checkbox" id="whEvtCompleted" value="task.completed" checked />
+                <span>task.completed — an inbound-triggered agent task finished</span></label>
+              <label class="wh-check"><input type="checkbox" id="whEvtError" value="task.error" />
+                <span>task.error — a triggered run failed or timed out</span></label>
+              <label class="wh-check"><input type="checkbox" id="whEvtPing" value="test.ping" />
+                <span>test.ping — dashboard test deliveries</span></label>
+            </div>
+            <p id="webhookFormError" class="modal-error hidden"></p>
+            <div class="wh-secret-created hidden">
+              <p class="wh-secret-created-title">🎉 Webhook created — copy the secret now</p>
+              <p class="wh-secret-created-hint">It is shown only this once (or via Rotate). You won't be able to see it again.</p>
+              <div class="chan-field-row">
+                <code id="whCreatedSecret" class="sc-code wh-secret-code"></code>
+                <button type="button" id="whCreatedSecretCopy" class="fe-action-btn" title="Copy the secret">Copy</button>
+              </div>
+            </div>
+            <div class="modal-actions">
+              <button type="button" id="webhookFormCancel" class="skill-cancel">Cancel</button>
+              <button type="submit" id="webhookFormSubmit" class="skill-danger save">Save webhook</button>
+            </div>
+          </form>
+        </div>
+      </div><!-- /webhookModal -->
 
           </div><!-- /toolViews -->
         </div><!-- /toolPane -->

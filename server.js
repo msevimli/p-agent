@@ -18,7 +18,17 @@ const embedder = require('./services/embedder');
 const app = express();
 
 // --- middleware -----------------------------------------------------------------
-app.use(express.json({ limit: '64mb' }));
+// The verify hook captures the RAW request bytes (needed for HMAC-SHA256
+// webhook signature verification over the exact wire body) BEFORE express.json
+// parses them. Routes read req.rawBody (Buffer); webhooks require it.
+app.use(
+  express.json({
+    limit: '64mb',
+    verify: (req, _res, buf) => {
+      try { req.rawBody = Buffer.from(buf); } catch { req.rawBody = null; }
+    },
+  })
+);
 app.use(express.static(config.publicDir));
 
 // --- API routes -------------------------------------------------------------------
@@ -36,6 +46,15 @@ app.use('/api/queue', require('./routes/queue'));
 app.use('/api/channels', require('./routes/channels'));
 app.use('/api/system', require('./routes/system'));
 app.use('/api/system/prompt', require('./routes/systemPrompt'));
+app.use('/api/webhooks', require('./routes/webhooks'));
+
+// Malformed JSON bodies (any API) → clean 400 instead of Express's HTML error.
+app.use((err, _req, res, next) => {
+  if (err && err.type === 'entity.parse.failed') {
+    return res.status(400).json({ ok: false, error: 'invalid JSON body' });
+  }
+  next(err);
+});
 
 // Optional introspection endpoint so the tool registry is inspectable at runtime.
 app.get('/api/tools', (_req, res) => {

@@ -277,6 +277,37 @@
   const chanTestResult = $('#chanTestResult');
   const chanMeta = $('#chanMeta');
 
+  // Webhooks view refs
+  const webhooksViewEl = $('#webhooksView');
+  const webhooksBtn = $('#webhooksBtn');
+  const webhooksListLoading = $('#webhooksListLoading');
+  const webhooksInboundEl = $('#webhooksInboundList');
+  const webhooksOutboundEl = $('#webhooksOutboundList');
+  const webhooksDeliveriesEl = $('#webhooksDeliveriesList');
+  const webhooksBackChat = $('#webhooksBackChat');
+  const webhooksRefresh = $('#webhooksRefresh');
+  const webhooksAddBtn = $('#webhooksAddBtn');
+  const webhookModal = $('#webhookModal');
+  const webhookForm = $('#webhookForm');
+  const webhookModalClose = $('#webhookModalClose');
+  const webhookFormCancel = $('#webhookFormCancel');
+  const webhookFormError = $('#webhookFormError');
+  const webhookIdInput = $('#webhookId');
+  const whKindSelect = $('#whKindSelect');
+  const whName = $('#whName');
+  const whDesc = $('#whDesc');
+  const whSlug = $('#whSlug');
+  const whPromptTemplate = $('#whPromptTemplate');
+  const whSessionTemplate = $('#whSessionTemplate');
+  const whMaxTokens = $('#whMaxTokens');
+  const whUrl = $('#whUrl');
+  const whEvtCompleted = $('#whEvtCompleted');
+  const whEvtError = $('#whEvtError');
+  const whEvtPing = $('#whEvtPing');
+  const whCreatedSecret = $('#whCreatedSecret');
+  const whCreatedSecretCopy = $('#whCreatedSecretCopy');
+  const whSecretCreatedBox = $('.wh-secret-created');
+
   // ------------------------------------------------------------- markdown
   marked.setOptions({
     breaks: true,
@@ -347,6 +378,7 @@
     library: libraryViewEl,
     automations: automationsViewEl,
     channels: channelsViewEl,
+    webhooks: webhooksViewEl,
     system: systemViewEl,
   };
   const SUBTITLES = {
@@ -358,6 +390,7 @@
     library: 'Library',
     automations: 'Automations',
     channels: 'Channels',
+    webhooks: 'Webhooks',
     system: 'System',
   };
   const NAV_BTNS = {
@@ -369,6 +402,7 @@
     library: libraryBtn,
     automations: automationsBtn,
     channels: channelsBtn,
+    webhooks: webhooksBtn,
     system: systemBtn,
   };
 
@@ -398,7 +432,7 @@
   // tool views keep their own state, so opening/working on a tool never
   // touches the chat conversation (and vice versa). The tool views are
   // the SAME panels as single-pane mode — nothing is duplicated.
-  const SPLIT_TOOLS = ['files', 'skills', 'memory', 'models', 'library', 'automations', 'channels', 'system'];
+  const SPLIT_TOOLS = ['files', 'skills', 'memory', 'models', 'library', 'automations', 'channels', 'webhooks', 'system'];
   const SPLIT_MIN_CHAT = 300; // px — never drag the chat pane narrower
   const SPLIT_MIN_TOOL = 300; // px — tool pane min-width (styles.css)
   const SPLIT_DIVIDER_W = 8;  // px — #splitDivider width (styles.css)
@@ -415,6 +449,7 @@
     else if (name === 'library') loadLibrary();
     else if (name === 'automations') loadAutomations();
     else if (name === 'channels') loadChannels();
+    else if (name === 'webhooks') loadWebhooks();
     else if (name === 'system') loadSystemPrompt();
   }
 
@@ -1455,6 +1490,7 @@
     if (e.key !== 'Escape') return;
     if (!modalEl.classList.contains('hidden')) closeModelModal();
     else if (!templateModalEl.classList.contains('hidden')) closeTemplateModal();
+    else if (!webhookModal.classList.contains('hidden')) closeWhModal();
   });
 
   // ------------------------------------------------------------- templates tab
@@ -4507,6 +4543,469 @@
     channelToast._t = setTimeout(() => toast.classList.remove('show'), 3200);
   }
 
+  // ------------------------------------------------------- webhooks view
+  // Inbound endpoints trigger agent runs; outbound webhooks receive event
+  // notifications. Both are managed here (create/edit/enable/rotate/test),
+  // and the bounded delivery log makes every run inspectable.
+  const whSecrets = new Map(); // webhookId -> revealed secret (client-side only)
+  const whSameToast = channelToast; // reuse the channels toast helper
+  let webhooksData = null;
+  let whRefreshOnClose = false; // set when a creation keeps the modal open
+
+  function whTriggerUrl(slug) {
+    return `${location.origin}/api/webhooks/${encodeURIComponent(slug)}`;
+  }
+
+  async function loadWebhooks() {
+    // Show the loading line only on the very first paint — the three list
+    // containers must never be replaced (they are the render targets).
+    const fresh =
+      !webhooksInboundEl.childElementCount &&
+      !webhooksOutboundEl.childElementCount &&
+      !webhooksDeliveriesEl.childElementCount;
+    if (fresh) webhooksListLoading.classList.remove('hidden');
+    try {
+      const [res, resDel] = await Promise.all([
+        fetch('/api/webhooks'),
+        fetch('/api/webhooks/deliveries'),
+      ]);
+      const data = await res.json();
+      const del = await resDel.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Could not load webhooks');
+      if (!resDel.ok || !del.ok) throw new Error(del.error || 'Could not load deliveries');
+      webhooksListLoading.classList.add('hidden');
+      webhooksData = {
+        inbound: Array.isArray(data.inbound) ? data.inbound : [],
+        outbound: Array.isArray(data.outbound) ? data.outbound : [],
+        deliveries: Array.isArray(del.deliveries) ? del.deliveries : [],
+      };
+      renderWebhooks();
+    } catch (err) {
+      webhooksListLoading.textContent = `⚠️ ${err.message}`;
+      webhooksListLoading.classList.remove('hidden');
+      webhooksInboundEl.innerHTML = '';
+      webhooksOutboundEl.innerHTML = '';
+      webhooksDeliveriesEl.innerHTML = '';
+    }
+  }
+
+  function renderWebhooks() {
+    renderWhInbound(webhooksData.inbound);
+    renderWhOutbound(webhooksData.outbound);
+    renderWhDeliveries(webhooksData.deliveries);
+  }
+
+  function whSecretHtml(id) {
+    const secret = whSecrets.get(id);
+    if (secret) {
+      return `<code class="sc-code wh-secret-code" data-wh-secret="${escapeHtml(id)}">${escapeHtml(secret)}</code>`;
+    }
+    return `<code class="sc-code wh-secret-code" data-wh-secret="${escapeHtml(id)}">whsec_••••••••••••••••••</code>`;
+  }
+
+  function whSecretActions(id) {
+    const shown = whSecrets.has(id);
+    return `
+      <button type="button" class="wh-mini" data-wh-show="${escapeHtml(id)}">${shown ? 'Hide' : 'Show'}</button>
+      <button type="button" class="wh-mini" data-wh-copy="${escapeHtml(id)}">Copy</button>
+      <button type="button" class="wh-mini" data-wh-rotate="${escapeHtml(id)}">Rotate</button>`;
+  }
+
+  function renderWhInbound(list) {
+    webhooksInboundEl.innerHTML = '';
+    if (!list.length) {
+      webhooksInboundEl.innerHTML =
+        '<div class="fe-muted">No inbound endpoints yet — create one to let external services trigger the agent.</div>';
+      return;
+    }
+    for (const w of list) {
+      const card = document.createElement('div');
+      card.className = 'model-card wh-card' + (w.enabled === false ? ' disabled' : '');
+      card.setAttribute('data-wh-id', w.id);
+      const promptCell =
+        w.promptTemplate
+          ? escapeHtml(w.promptTemplate)
+          : 'message / event / context fields (auto)';
+      const sessionCell = w.sessionTemplate ? escapeHtml(w.sessionTemplate) : 'new chat per delivery';
+      card.innerHTML = `
+        <div class="auto-row">
+          <span class="auto-ic">🔗</span>
+          <div class="model-main">
+            <div class="model-name">
+              ${escapeHtml(w.name)}
+              <span class="auto-badge ${w.enabled === false ? 'off' : 'on'}">${w.enabled === false ? 'paused' : 'active'}</span>
+              <span class="auto-badge">inbound</span>
+            </div>
+            <div class="model-desc">${escapeHtml(w.description || 'Trigger the agent from an external service')}</div>
+            <div class="wh-url-row">
+              <code class="sc-code">POST ${escapeHtml(whTriggerUrl(w.slug))}</code>
+              <button type="button" class="wh-mini" data-wh-copy-url="${escapeHtml(w.id)}" title="Copy the trigger URL">Copy URL</button>
+            </div>
+            <div class="wh-secret-row">
+              ${whSecretHtml(w.id)}${whSecretActions(w.id)}
+              <span class="wh-secret-note">${w.hasSecret ? '' : '⚠ no secret — rotate one'}</span>
+            </div>
+            <div class="model-grid">
+              <div class="model-cell"><span class="model-cell-label">prompt</span>
+                <span class="model-cell-value" title="${escapeHtml(promptCell)}">${promptCell}</span></div>
+              <div class="model-cell"><span class="model-cell-label">session</span>
+                <span class="model-cell-value" title="${escapeHtml(sessionCell)}">${sessionCell}</span></div>
+              <div class="model-cell"><span class="model-cell-label">max tokens</span>
+                <span class="model-cell-value">${w.maxTokens || 2048}</span></div>
+              <div class="model-cell"><span class="model-cell-label">deliveries</span>
+                <span class="model-cell-value">${w.deliveryCount || 0} · last ${fmtWhen(w.lastDeliveryAt)}</span></div>
+            </div>
+          </div>
+          <div class="auto-actions">
+            <button type="button" class="auto-run" data-wh-test="${escapeHtml(w.id)}" title="Send a synthetic test delivery">▶ Test</button>
+            <button type="button" class="auto-edit" data-wh-edit="${escapeHtml(w.id)}" title="Edit">Edit</button>
+            <span class="auto-del-wrap">
+              <button type="button" class="auto-del" data-wh-del="${escapeHtml(w.id)}" title="Delete">${TRASH_ICON}</button>
+              <span class="auto-confirm hidden" data-wh-confirm>
+                <button type="button" class="skill-danger" data-wh-confirm-del="${escapeHtml(w.id)}">Delete</button>
+                <button type="button" class="skill-cancel" data-wh-cancel-del>Cancel</button>
+              </span>
+            </span>
+            <label class="switch" title="${w.enabled === false ? 'Enable' : 'Disable'} ${escapeHtml(w.name)}">
+              <input type="checkbox" data-wh-toggle="${escapeHtml(w.id)}" ${w.enabled === false ? '' : 'checked'} />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>`;
+      bindWhCard(card, w);
+      webhooksInboundEl.appendChild(card);
+    }
+  }
+
+  function renderWhOutbound(list) {
+    webhooksOutboundEl.innerHTML = '';
+    if (!list.length) {
+      webhooksOutboundEl.innerHTML =
+        '<div class="fe-muted">No outbound webhooks yet — get notified when agent tasks complete or fail.</div>';
+      return;
+    }
+    for (const w of list) {
+      const card = document.createElement('div');
+      card.className = 'model-card wh-card' + (w.enabled === false ? ' disabled' : '');
+      card.setAttribute('data-wh-id', w.id);
+      const events = (w.events || [])
+        .map((e) => `<span class="wh-event-chip">${escapeHtml(e)}</span>`)
+        .join(' ');
+      card.innerHTML = `
+        <div class="auto-row">
+          <span class="auto-ic">⬆</span>
+          <div class="model-main">
+            <div class="model-name">
+              ${escapeHtml(w.name)}
+              <span class="auto-badge ${w.enabled === false ? 'off' : 'on'}">${w.enabled === false ? 'paused' : 'active'}</span>
+              <span class="auto-badge">outbound</span>
+            </div>
+            <div class="model-desc">${escapeHtml(w.description || 'Event notification')}</div>
+            <div class="wh-url-row">
+              <code class="sc-code">${escapeHtml(w.url)}</code>
+            </div>
+            <div class="wh-secret-row">
+              ${whSecretHtml(w.id)}${whSecretActions(w.id)}
+              <span class="wh-secret-note">${w.hasSecret ? 'payloads signed · X-PAgent-Signature' : 'unsigned — rotate to enable signing'}</span>
+            </div>
+            <div class="model-grid">
+              <div class="model-cell"><span class="model-cell-label">events</span>
+                <span class="model-cell-value wh-events">${events || '—'}</span></div>
+              <div class="model-cell"><span class="model-cell-label">deliveries</span>
+                <span class="model-cell-value">${w.deliveryCount || 0} · last ${fmtWhen(w.lastDeliveryAt)}</span></div>
+            </div>
+          </div>
+          <div class="auto-actions">
+            <button type="button" class="auto-run" data-wh-test="${escapeHtml(w.id)}" title="Send a synthetic test.ping">▶ Test</button>
+            <button type="button" class="auto-edit" data-wh-edit="${escapeHtml(w.id)}" title="Edit">Edit</button>
+            <span class="auto-del-wrap">
+              <button type="button" class="auto-del" data-wh-del="${escapeHtml(w.id)}" title="Delete">${TRASH_ICON}</button>
+              <span class="auto-confirm hidden" data-wh-confirm>
+                <button type="button" class="skill-danger" data-wh-confirm-del="${escapeHtml(w.id)}">Delete</button>
+                <button type="button" class="skill-cancel" data-wh-cancel-del>Cancel</button>
+              </span>
+            </span>
+            <label class="switch" title="${w.enabled === false ? 'Enable' : 'Disable'} ${escapeHtml(w.name)}">
+              <input type="checkbox" data-wh-toggle="${escapeHtml(w.id)}" ${w.enabled === false ? '' : 'checked'} />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>`;
+      bindWhCard(card, w);
+      webhooksOutboundEl.appendChild(card);
+    }
+  }
+
+  function renderWhDeliveries(list) {
+    webhooksDeliveriesEl.innerHTML = '';
+    const recent = (list || []).slice(0, 30);
+    if (!recent.length) {
+      webhooksDeliveriesEl.innerHTML =
+        '<div class="fe-muted">No deliveries yet. Trigger an inbound webhook (or press Test) and its progress lands here.</div>';
+      return;
+    }
+    webhooksDeliveriesEl.innerHTML = recent
+      .map((d) => {
+        const dirCls = d.direction === 'out' ? 'wh-del-out' : 'wh-del-in';
+        const dirBadge = d.direction === 'out' ? 'OUT' : 'IN';
+        const td = d.durationMs != null ? ` · ${d.durationMs}ms` : '';
+        const status =
+          d.status === 'success' ? '<span class="auto-status ok">✓</span>' :
+          d.status === 'error' ? '<span class="auto-status err">✗</span>' : '<span class="auto-status">···</span>';
+        const when = d.at ? fmtWhen(d.at) : '—';
+        return `<div class="wh-del-row">
+          <span class="wh-del-dir ${dirCls}">${dirBadge}</span>
+          <span class="auto-log-time">${when}</span>
+          <span class="wh-del-event">${escapeHtml(d.event || '')}</span>
+          ${status}
+          ${d.httpStatus ? `<span class="wh-del-http">HTTP ${d.httpStatus}</span>` : ''}
+          <span class="auto-log-summary" title="${escapeHtml(d.summary || '')}">${escapeHtml(d.summary || '')}</span>
+          <span class="wh-del-meta">${td}${d.sessionId ? ` · ${escapeHtml(d.sessionId)}` : ''}${d.attempts && d.attempts > 1 ? ` · ${d.attempts} tries` : ''}</span>
+        </div>`;
+      })
+      .join('');
+  }
+
+  function bindWhCard(card, w) {
+    card.querySelector('[data-wh-toggle]').addEventListener('change', (e) =>
+      setWhEnabled(w.id, e.target.checked, card));
+    card.querySelector('[data-wh-test]').addEventListener('click', () => testWh(w));
+    card.querySelector('[data-wh-edit]').addEventListener('click', () => openWhModal(w));
+    card.querySelector('[data-wh-copy-url]')?.addEventListener('click', () => {
+      copyWhText(whTriggerUrl(w.slug), 'Trigger URL copied');
+    });
+    card.querySelector('[data-wh-show]').addEventListener('click', () => showWhSecret(w));
+    card.querySelector('[data-wh-copy]').addEventListener('click', () => {
+      if (!whSecrets.has(w.id)) showWhSecret(w, true).then(() => copyWhText(whSecrets.get(w.id), 'Secret copied'));
+      else copyWhText(whSecrets.get(w.id), 'Secret copied');
+    });
+    card.querySelector('[data-wh-rotate]').addEventListener('click', () => rotateWhSecret(w));
+    const delBtn = card.querySelector('[data-wh-del]');
+    const confirmEl = card.querySelector('[data-wh-confirm]');
+    delBtn.addEventListener('click', () => confirmEl.classList.toggle('hidden'));
+    card.querySelector('[data-wh-cancel-del]').addEventListener('click', () => confirmEl.classList.add('hidden'));
+    card.querySelector('[data-wh-confirm-del]').addEventListener('click', () => deleteWh(w.id, card));
+  }
+
+  function copyWhText(text, label) {
+    const done = () => whSameToast(`${label}.`);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+    } else {
+      fallbackCopy(text, done);
+    }
+  }
+  function fallbackCopy(text, done) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch { /* clipboard unavailable */ }
+    ta.remove();
+    done();
+  }
+
+  async function setWhEnabled(id, enabled, card) {
+    try {
+      const res = await fetch(`/api/webhooks/${encodeURIComponent(id)}/toggle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Could not update webhook');
+      loadWebhooks();
+    } catch (err) {
+      const input = card.querySelector('[data-wh-toggle]');
+      if (input) input.checked = !enabled; // revert optimistic toggle
+      whSameToast(err.message);
+    }
+  }
+
+  async function testWh(w) {
+    try {
+      const res = await fetch(`/api/webhooks/${encodeURIComponent(w.id)}/test`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Could not start test');
+      whSameToast('Test delivery started — watch Recent deliveries.');
+      setTimeout(loadWebhooks, 1200);
+    } catch (err) {
+      whSameToast(err.message);
+    }
+  }
+
+  async function showWhSecret(w, silent) {
+    try {
+      const res = await fetch(`/api/webhooks/${encodeURIComponent(w.id)}/reveal`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Could not reveal secret');
+      whSecrets.set(w.id, data.secret);
+      const codeEl = document.querySelector(`[data-wh-secret="${CSS.escape(w.id)}"]`);
+      const btn = document.querySelector(`[data-wh-show="${CSS.escape(w.id)}"]`);
+      if (codeEl) codeEl.textContent = data.secret;
+      if (btn) btn.textContent = 'Hide';
+    } catch (err) {
+      if (!silent) whSameToast(err.message);
+      throw err;
+    }
+  }
+
+  async function rotateWhSecret(w) {
+    try {
+      const res = await fetch(`/api/webhooks/${encodeURIComponent(w.id)}/rotate`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Could not rotate secret');
+      whSecrets.set(w.id, data.secret);
+      const codeEl = document.querySelector(`[data-wh-secret="${CSS.escape(w.id)}"]`);
+      const btn = document.querySelector(`[data-wh-show="${CSS.escape(w.id)}"]`);
+      if (codeEl) codeEl.textContent = data.secret;
+      if (btn) btn.textContent = 'Hide';
+      whSameToast('Secret rotated — old signature values are revoked.');
+    } catch (err) {
+      whSameToast(err.message);
+    }
+  }
+
+  async function deleteWh(id, card) {
+    card.classList.add('deleting');
+    try {
+      const res = await fetch(`/api/webhooks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Could not delete webhook');
+      whSecrets.delete(id);
+      loadWebhooks();
+    } catch (err) {
+      card.classList.remove('deleting');
+      whSameToast(err.message);
+    }
+  }
+
+  // ------------------------------------------------------- webhook editor modal
+  function resetWhForm() {
+    webhookForm.reset();
+    webhookFormError.classList.add('hidden');
+    whSecretCreatedBox.classList.add('hidden');
+    whCreatedSecret.textContent = '';
+    whMaxTokens.value = '2048';
+    whEvtCompleted.checked = true;
+    whEvtError.checked = false;
+    whEvtPing.checked = false;
+    whKindSelect.disabled = false;
+  }
+
+  function syncWhModalFields() {
+    const kind = whKindSelect.value;
+    document.querySelectorAll('#webhookForm [data-wh]').forEach((el) =>
+      el.classList.toggle('hidden', el.dataset.wh !== kind));
+  }
+
+  function openWhModal(webhook) {
+    resetWhForm();
+    if (webhook) {
+      const isIn = !!webhook.slug;
+      webhookIdInput.value = webhook.id || webhook.slug || '';
+      whKindSelect.value = isIn ? 'inbound' : 'outbound';
+      whKindSelect.disabled = true; // kind is fixed at creation
+      whName.value = webhook.name || '';
+      whDesc.value = webhook.description || '';
+      if (isIn) {
+        whSlug.value = webhook.slug || '';
+        whPromptTemplate.value = webhook.promptTemplate || '';
+        whSessionTemplate.value = webhook.sessionTemplate || '';
+        whMaxTokens.value = webhook.maxTokens || '2048';
+      } else {
+        whUrl.value = webhook.url || '';
+        whEvtCompleted.checked = (webhook.events || []).includes('task.completed');
+        whEvtError.checked = (webhook.events || []).includes('task.error');
+        whEvtPing.checked = (webhook.events || []).includes('test.ping');
+      }
+    } else {
+      webhookIdInput.value = '';
+      whKindSelect.value = 'inbound';
+    }
+    syncWhModalFields();
+    webhookModal.classList.remove('hidden');
+    whName.focus();
+  }
+
+  function closeWhModal() {
+    webhookModal.classList.add('hidden');
+    if (whRefreshOnClose) {
+      whRefreshOnClose = false;
+      loadWebhooks();
+    }
+  }
+
+  webhookForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    webhookFormError.classList.add('hidden');
+    const id = webhookIdInput.value;
+    const kind = whKindSelect.value;
+    const body = {
+      kind,
+      name: whName.value.trim(),
+      description: whDesc.value.trim(),
+      enabled: true,
+    };
+    if (kind === 'inbound') {
+      body.slug = whSlug.value.trim();
+      body.promptTemplate = whPromptTemplate.value.trim();
+      body.sessionTemplate = whSessionTemplate.value.trim();
+      const mt = Number(whMaxTokens.value);
+      body.maxTokens = Number.isFinite(mt) && mt >= 16 ? Math.min(8192, Math.floor(mt)) : undefined;
+    } else {
+      body.url = whUrl.value.trim();
+      body.events = [
+        whEvtCompleted.checked ? 'task.completed' : null,
+        whEvtError.checked ? 'task.error' : null,
+        whEvtPing.checked ? 'test.ping' : null,
+      ].filter(Boolean);
+    }
+    try {
+      const res = await fetch(id ? `/api/webhooks/${encodeURIComponent(id)}` : '/api/webhooks', {
+        method: id ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        const msg = (data.errors && data.errors.join(' · ')) || data.error || 'Could not save webhook';
+        webhookFormError.textContent = msg;
+        webhookFormError.classList.remove('hidden');
+        return;
+      }
+      if (data.secret) {
+        // Show the freshly generated secret exactly once, with copy.
+        whSecrets.set(data.webhook.id || data.webhook.slug, data.secret);
+        whCreatedSecret.textContent = data.secret;
+        whSecretCreatedBox.classList.remove('hidden');
+        whRefreshOnClose = true; // list refresh happens when the modal closes
+        return; // keep the modal open until the user copies/dismisses
+      }
+      closeWhModal();
+      loadWebhooks();
+    } catch (err) {
+      webhookFormError.textContent = err.message;
+      webhookFormError.classList.remove('hidden');
+    }
+  });
+
+  whCreatedSecretCopy.addEventListener('click', () => copyWhText(whCreatedSecret.textContent, 'Secret copied'));
+  webhookModalClose.addEventListener('click', closeWhModal);
+  webhookFormCancel.addEventListener('click', closeWhModal);
+  whKindSelect.addEventListener('change', syncWhModalFields);
+  // Backdrop click closes the modal (same behaviour as the other editors).
+  webhookModal.addEventListener('click', (e) => {
+    if (e.target === webhookModal) closeWhModal();
+  });
+
+  webhooksBtn.addEventListener('click', () => { showView('webhooks'); closeSidebar(); });
+  webhooksBackChat.addEventListener('click', () => showView('chat'));
+  webhooksRefresh.addEventListener('click', () => loadWebhooks());
+  webhooksAddBtn.addEventListener('click', () => openWhModal(null));
+
   channelsBtn.addEventListener('click', () => { showView('channels'); closeSidebar(); });
   channelsBackChat.addEventListener('click', () => showView('chat'));
   channelsRefresh.addEventListener('click', () => loadChannels());
@@ -4528,11 +5027,12 @@
     refreshSysMetrics();
     setInterval(checkHealth, 15000);
     setInterval(refreshSysMetrics, 5000);
-    // Keep the model lifecycle badge + the automations/channels lists fresh.
+    // Keep the model lifecycle badge + the automations/channels/webhooks lists fresh.
     setInterval(() => {
       refreshModelStatus();
       if (state.view === 'automations') loadAutomations();
       if (state.view === 'channels') loadChannels();
+      if (state.view === 'webhooks') loadWebhooks();
     }, 15000);
   })();
 })();

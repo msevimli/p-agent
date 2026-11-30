@@ -182,6 +182,25 @@ module.exports = {
   // (workspace scripts, skills, and LLM prompt tasks).
   automationTimeoutMs: Number(process.env.AUTOMATION_TIMEOUT_MS || 60000),
 
+  // --- webhooks ------------------------------------------------------------
+  // Inbound (external services trigger agent runs) + outbound (event
+  // notifications to remote receivers). Endpoints/state persist in
+  // <dataDir>/webhooks-state.json; per-webhook secrets NEVER live there —
+  // they are written to the gitignored .env (WEBHOOK_SECRET_<SLUG> /
+  // WEBHOOK_OUT_SECRET_<ID>) via the writeDotEnvVar pattern, like model keys.
+  webhooksStateFile: process.env.WEBHOOKS_STATE_FILE || path.join(ROOT_DIR, 'data', 'webhooks-state.json'),
+  // Outbound delivery: per-attempt HTTP timeout (ms); a slow/dead receiver
+  // must never stall the agent — deliveries run fire-and-forget.
+  webhookOutTimeoutMs: Number(process.env.WEBHOOK_OUT_TIMEOUT_MS || 10000),
+  // Total HTTP attempts per outbound delivery (1 = no retries), with
+  // 1s/5s/15s waits between attempts.
+  webhookOutRetries: Number(process.env.WEBHOOK_OUT_RETRIES || 3),
+  // Inbound dispatch: max chars of the generated prompt (templated or
+  // structured-field mapping) sent to the agent.
+  webhookPromptMaxChars: Number(process.env.WEBHOOK_PROMPT_MAX_CHARS || 16000),
+  // Max tokens for the agent's reply to a webhook-triggered turn.
+  webhookDefaultMaxTokens: Number(process.env.WEBHOOK_DEFAULT_MAX_TOKENS || 2048),
+
   // --- Telegram channel ---------------------------------------------------------
   // Base URL for the Telegram Bot API (override in tests to a local mock).
   telegramApiBase: (process.env.TELEGRAM_API_BASE || 'https://api.telegram.org').replace(/\/+$/, ''),
@@ -207,7 +226,7 @@ module.exports = {
   libraryDir: path.join(ROOT_DIR, 'data', 'library'),
   // Per-upload cap for the Library API (bytes; 413 beyond it).
   libraryMaxUploadBytes: Number(process.env.LIBRARY_MAX_UPLOAD_MB || 50) * 1048576,
-  sessionsFile: path.join(ROOT_DIR, 'data', 'sessions.json'),
+  sessionsFile: process.env.SESSIONS_FILE || path.join(ROOT_DIR, 'data', 'sessions.json'),
   // File/shell tools may operate strictly inside this sandbox root
   // (defaults to the plife project directory; override with PLIFE_WORK_ROOT).
   workRoot: path.resolve(process.env.PLIFE_WORK_ROOT || ROOT_DIR),
