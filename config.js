@@ -200,6 +200,13 @@ module.exports = {
   webhookPromptMaxChars: Number(process.env.WEBHOOK_PROMPT_MAX_CHARS || 16000),
   // Max tokens for the agent's reply to a webhook-triggered turn.
   webhookDefaultMaxTokens: Number(process.env.WEBHOOK_DEFAULT_MAX_TOKENS || 2048),
+  // Allowed base directory for webhook script targets ('script' action
+  // mode). Script paths are resolved against this dir and any path escaping
+  // it (../, absolute, symlink) is rejected at create AND at trigger time.
+  webhookScriptsDir: process.env.WEBHOOK_SCRIPTS_DIR || path.join(ROOT_DIR, 'workspaces', 'scripts'),
+  // Bounded subprocess timeout for script/skill webhook executions (ms).
+  webhookScriptTimeoutMs: Number(process.env.WEBHOOK_SCRIPT_TIMEOUT_MS || 30000),
+  webhookSkillTimeoutMs: Number(process.env.WEBHOOK_SKILL_TIMEOUT_MS || 30000),
 
   // --- Telegram channel ---------------------------------------------------------
   // Base URL for the Telegram Bot API (override in tests to a local mock).

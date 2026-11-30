@@ -40,14 +40,21 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // ---- stateful mock store ------------------------------------------------
   let webhooks = [
     { id: 'wh_ci', name: 'CI Pipeline', description: 'GitHub Actions -> agent', slug: 'ci-pipe', enabled: true,
+      actionType: 'prompt',
       promptTemplate: 'Handle {{event}} on {{context.repo}}', sessionTemplate: 'wh-{{context.repo}}',
       maxTokens: 2048, hasSecret: true, deliveryCount: 3, lastDeliveryAt: 1736000000000 },
+    { id: 'wh_deploy', name: 'Deploy hook', description: '', slug: 'deploy', enabled: true,
+      actionType: 'script', scriptPath: 'deploy/notify.py', scriptRunner: 'python3', scriptTimeoutMs: 30000,
+      hasSecret: true, deliveryCount: 1, lastDeliveryAt: 1736000000500 },
     { id: 'owh_note', name: 'Notify server', description: '', url: 'https://notify.example/hook', enabled: true,
       events: ['task.completed', 'task.error'], hasSecret: true, deliveryCount: 7, lastDeliveryAt: 1736000001000 },
   ];
   let deliveries = [
     { id: 'd-1', webhookId: 'wh_ci', direction: 'in', status: 'success', event: 'task.completed',
       summary: 'Stubbed agent reply', sessionId: 'wh-acme', at: 1736000000000, durationMs: 1234 },
+    { id: 'd-4', webhookId: 'wh_deploy', direction: 'in', status: 'success', event: 'deploy.finished',
+      summary: 'deploy ok', detail: 'deploy ok\npushed to prod', exitCode: 0, runner: 'python3',
+      at: 1736000000500, durationMs: 42, timedOut: false },
     { id: 'd-2', webhookId: 'owh_note', direction: 'out', status: 'success', event: 'task.completed',
       summary: 'HTTP 200', at: 1736000001000, durationMs: 88, httpStatus: 200 },
     { id: 'd-3', webhookId: 'owh_note', direction: 'out', status: 'error', event: 'task.error',
@@ -67,7 +74,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     if (u.includes('/api/webhooks')) {
       const base = u.split('/api/webhooks')[1] || '';
       if (base === '' && (!req.method || req.method === 'GET')) {
-        return json({ ok: true, inbound: webhooks.filter((w) => w.slug), outbound: webhooks.filter((w) => !w.slug) });
+        return json({ ok: true, inbound: webhooks.filter((w) => w.slug), outbound: webhooks.filter((w) => !w.slug),
+          meta: { scriptsDir: '/home/hermesai/p-agent/workspaces/scripts', scriptTimeoutMs: 30000, skillTimeoutMs: 30000, runners: ['python3', 'node'], actionTypes: ['prompt', 'skill', 'script'] } });
       }
       if (base === '/deliveries') {
         return json({ ok: true, deliveries });
@@ -175,7 +183,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   t('ui: inbound card shows slug + trigger URL', ($('#webhooksInboundList').textContent || '').includes('ci-pipe') && ($('#webhooksInboundList').textContent || '').includes('/api/webhooks/ci-pipe'), '');
   t('ui: prompt template + session template cells render', ($('#webhooksInboundList').textContent || '').includes('Handle {{event}}') && ($('#webhooksInboundList').textContent || '').includes('wh-{{context.repo}}'), '');
   t('ui: outbound card shows URL + event chips', ($('#webhooksOutboundList').textContent || '').includes('notify.example') && $$('#webhooksOutboundList .wh-event-chip').map((c) => c.textContent).includes('task.error'), '');
-  t('ui: delivery rows render with IN/OUT badges', $$('#webhooksDeliveriesList .wh-del-row').length === 3 && $$('#webhooksDeliveriesList .wh-del-in').length === 1 && $$('#webhooksDeliveriesList .wh-del-out').length === 2, `${$$('#webhooksDeliveriesList .wh-del-row').length}`);
+  t('ui: delivery rows render with IN/OUT badges', $$('#webhooksDeliveriesList .wh-del-row').length === 4 && $$('#webhooksDeliveriesList .wh-del-in').length === 2 && $$('#webhooksDeliveriesList .wh-del-out').length === 2, `${$$('#webhooksDeliveriesList .wh-del-row').length}`);
   t('ui: delivery summary + sessionId visible', ($('#webhooksDeliveriesList').textContent || '').includes('wh-acme') && ($('#webhooksDeliveriesList').textContent || '').includes('3 attempts'), '');
 
   // ---- 2) secret handling ------------------------------------------------------
@@ -233,7 +241,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   t('ui: closing the modal reloads and lists the new inbound', ($('#webhooksInboundList').textContent || '').includes('Docker Deploy Hook') && visible($('#webhookModal')) === false, '');
 
   // ---- 8) edit flow ----------------------------------------------------------------------
-  const editBtn = $$('#webhooksInboundList [data-wh-edit]')[0];
+  const editBtn = $$('#webhooksInboundList [data-wh-edit]').find((b) =>
+    b.closest('.wh-card') && b.closest('.wh-card').textContent.includes('Docker Deploy Hook'));
+  t('ui: edit button present for the created webhook', !!editBtn, '');
   click(editBtn);
   await sleep(300);
   t('ui: edit pre-fills the form + locks the kind', $('#whName').value === 'Docker Deploy Hook' && $('#whKindSelect').disabled, '');
@@ -263,7 +273,56 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await sleep(400);
   t('ui: outbound card rendered with event chips', ($('#webhooksOutboundList').textContent || '').includes('Slack notifier'), '');
 
-  // ---- 10) split-pane tool switcher includes Webhooks -----------------------------
+  // ---- 10) script/skill action modes ----------------------------------------------
+  const inboundText = () => $('#webhooksInboundList').textContent || '';
+  t('mode: script card shows action cell + badge', inboundText().includes('deploy/notify.py') && inboundText().includes('inbound · script') && inboundText().includes('python3 · 30000ms'), inboundText().slice(0, 200));
+  t('mode: script delivery shows exit code + runner', ($('#webhooksDeliveriesList').textContent || '').includes('exit 0') && ($('#webhooksDeliveriesList').textContent || '').includes('· python3'), '');
+  t('mode: script delivery output expandable', !!$('#webhooksDeliveriesList details.wh-del-detail pre') && ($('#webhooksDeliveriesList details.wh-del-detail pre').textContent || '').includes('pushed to prod'), '');
+
+  // create script webhook via the modal
+  click($('#webhooksAddBtn'));
+  await sleep(200);
+  $('#whActionType').value = 'script';
+  change($('#whActionType'));
+  t('mode: script fields visible, prompt fields hidden', visible($('#whScriptPath').closest('[data-wh]')) && $('#whPromptTemplate').closest('[data-wh]').classList.contains('hidden'), '');
+  t('mode: scripts dir hint filled from meta', ($('#whScriptsDirHint').textContent || '').includes('workspaces/scripts'), $('#whScriptsDirHint').textContent);
+  type($('#whName'), 'Nightly cleanup');
+  type($('#whScriptPath'), 'cleanup.py');
+  $('#whScriptRunner').value = 'node';
+  change($('#whScriptRunner'));
+  type($('#whScriptTimeoutMs'), '15000');
+  submit($('#webhookForm'));
+  await sleep(400);
+  const scriptPost = posts[posts.length - 1];
+  t('mode: create posts script payload', posts.length === 4 && scriptPost.actionType === 'script' && scriptPost.scriptPath === 'cleanup.py' && scriptPost.scriptRunner === 'node' && scriptPost.scriptTimeoutMs === 15000, JSON.stringify(scriptPost));
+  click($('#webhookModalClose'));
+  await sleep(400);
+
+  // skill mode via the modal
+  click($('#webhooksAddBtn'));
+  await sleep(200);
+  $('#whActionType').value = 'skill';
+  change($('#whActionType'));
+  t('mode: skill field visible', visible($('#whSkill').closest('[data-wh]')) && $('#whScriptPath').closest('[data-wh]').classList.contains('hidden'), '');
+  type($('#whName'), 'Notify skill');
+  type($('#whSkill'), 'notify-slack');
+  submit($('#webhookForm'));
+  await sleep(400);
+  const skillPost = posts[posts.length - 1];
+  t('mode: create posts skill payload', posts.length === 5 && skillPost.actionType === 'skill' && skillPost.skill === 'notify-slack', JSON.stringify(skillPost));
+  click($('#webhookModalClose'));
+  await sleep(400);
+
+  // edit prefill of the seeded script webhook
+  const deployEdit = $$('#webhooksInboundList [data-wh-edit]').find((b) => b.getAttribute('data-wh-edit') === 'wh_deploy');
+  t('mode: deploy card has an edit button', !!deployEdit, '');
+  click(deployEdit);
+  await sleep(300);
+  t('mode: edit pre-fills script mode fields', $('#whActionType').value === 'script' && $('#whScriptPath').value === 'deploy/notify.py' && $('#whScriptRunner').value === 'python3', `${$('#whActionType').value} / ${$('#whScriptPath').value}`);
+  click($('#webhookModalClose'));
+  await sleep(200);
+
+  // ---- 11) split-pane tool switcher includes Webhooks -----------------------------
   t('split: switcher has a Webhooks option', !!$('#splitToolSwitcher option[value="webhooks"]'), '');
   // Close any leftover popovers, then enter split mode and switch the tool pane.
   click($('#splitToggleBtn'));

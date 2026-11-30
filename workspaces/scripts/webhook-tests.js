@@ -25,6 +25,7 @@ process.env.WEBHOOKS_STATE_FILE = path.join(SCRATCH, 'webhooks-state.json');
 process.env.WEBHOOK_OUT_TIMEOUT_MS = '1500';
 process.env.WEBHOOK_OUT_RETRIES = '3';
 process.env.WEBHOOK_PROMPT_MAX_CHARS = '2000';
+process.env.WEBHOOK_SCRIPTS_DIR = path.join(SCRATCH, 'wh-scripts');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const express = require(path.join(ROOT, 'node_modules', 'express'));
@@ -313,6 +314,99 @@ function countOf(webhookId, status) {
     await flushOut(300);
     t('E19 outbound test sends test.ping through the real pipeline', to.ok && byTag('testsink').length === 1 && byTag('testsink')[0].headers['x-pagent-event'] === 'test.ping', JSON.stringify(to) + ' ' + JSON.stringify(byTag('testsink').map((r) => r.headers['x-pagent-event'])));
 
+    // ================================================================= SECTION G
+    // G. script + skill action modes (sandboxed subprocess execution)
+    const gScripts = manager.SCRIPTS_DIR;
+    fs.mkdirSync(gScripts, { recursive: true });
+    fs.writeFileSync(path.join(gScripts, 'echo.py'),
+      'import sys, json, os\np = json.load(sys.stdin)\nprint("echo:", p["message"], "on", p["context"]["repo"])\nprint("env-event:", os.environ.get("WEBHOOK_EVENT", ""))\n');
+    fs.writeFileSync(path.join(gScripts, 'fail.py'),
+      'import sys\nprint("boom", file=sys.stderr)\nsys.exit(3)\n');
+    fs.writeFileSync(path.join(gScripts, 'slow.py'), 'import time\ntime.sleep(60)\n');
+    fs.writeFileSync(path.join(gScripts, 'echo.mjs'),
+      'let s="";\nprocess.stdin.on("data",(d)=>s+=d);\nprocess.stdin.on("end",()=>{const p=JSON.parse(s);console.log("node-sees:",p.event);});\n');
+
+    const origRunSkill = manager.runSkill;
+    const skillCalls = [];
+    manager.runSkill = async (name, args, opts) => {
+      skillCalls.push({ name, args, opts });
+      return { ok: true, code: 0, stdout: 'skill accomplished', stderr: '' };
+    };
+    const agentCallsAtG = agentCalls.length;
+
+    const g1 = manager.createInbound({ name: 'Echo script', slug: 'g-echo', actionType: 'script', scriptPath: 'echo.py', scriptTimeoutMs: 5000 });
+    t('G1 script webhook created with fields', g1.ok && g1.webhook.actionType === 'script' && g1.webhook.scriptPath === 'echo.py' && g1.webhook.scriptRunner === '', JSON.stringify(g1.ok ? g1.webhook : g1.errors));
+
+    const g2 = manager.dispatchInbound('g-echo', { message: 'shipit', context: { repo: 'acme/app' } });
+    const g2d = await waitDelivery(g2.deliveryId, 8000);
+    t('G2 script runs: success + exit 0 + stdout summary', g2d && g2d.status === 'success' && g2d.exitCode === 0 && (g2d.summary || '').includes('echo: shipit on acme/app'), JSON.stringify(g2d && { status: g2d.status, exitCode: g2d.exitCode, summary: g2d.summary }));
+    t('G3 script: duration + runner + no session', g2d && g2d.durationMs != null && g2d.runner === 'python3' && g2d.sessionId === null, JSON.stringify(g2d && { durationMs: g2d.durationMs, runner: g2d.runner, sessionId: g2d.sessionId }));
+    t('G4 script mode never calls the agent', agentCalls.length === agentCallsAtG, `${agentCalls.length} vs ${agentCallsAtG}`);
+    t('G5 env context reaches the child', (g2d.detail || '').includes('env-event: inbound'), (g2d.detail || '').slice(0, 90));
+
+    const g6 = manager.createInbound({ name: 'Node echo', slug: 'g-node', actionType: 'script', scriptPath: 'echo.mjs', scriptTimeoutMs: 5000 });
+    const g6d = manager.dispatchInbound('g-node', { event: 'nightly' });
+    const g6rec = await waitDelivery(g6d.deliveryId, 8000);
+    t('G6 node runner: auto-detected + stdin output', g6rec && g6rec.status === 'success' && g6rec.runner === 'node' && (g6rec.summary || '').includes('node-sees: nightly'), JSON.stringify(g6rec && { status: g6rec.status, runner: g6rec.runner, summary: g6rec.summary }));
+
+    const g7 = manager.createInbound({ name: 'Wrong runner', slug: 'g-wrong', actionType: 'script', scriptPath: 'echo.py', scriptRunner: 'node', scriptTimeoutMs: 5000 });
+    const g7d = manager.dispatchInbound('g-wrong', {});
+    const g7rec = await waitDelivery(g7d.deliveryId, 8000);
+    t('G7 explicit runner honored (python under node fails cleanly)', g7rec && g7rec.status === 'error' && g7rec.runner === 'node' && g7rec.exitCode !== 0, JSON.stringify(g7rec && { status: g7rec.status, runner: g7rec.runner, exitCode: g7rec.exitCode }));
+
+    const g8 = manager.createInbound({ name: 'Fail script', slug: 'g-fail', actionType: 'script', scriptPath: 'fail.py', scriptTimeoutMs: 5000 });
+    const g8d = manager.dispatchInbound('g-fail', {});
+    const g8rec = await waitDelivery(g8d.deliveryId, 8000);
+    t('G8 failing script: error + exit code + stderr detail', g8rec && g8rec.status === 'error' && g8rec.exitCode === 3 && (g8rec.detail || '').includes('boom'), JSON.stringify(g8rec && { status: g8rec.status, exitCode: g8rec.exitCode, detail: (g8rec.detail || '').slice(0, 40) }));
+
+    const g9 = manager.createInbound({ name: 'Slow script', slug: 'g-slow', actionType: 'script', scriptPath: 'slow.py', scriptTimeoutMs: 500 });
+    const g9d = manager.dispatchInbound('g-slow', {});
+    const g9rec = await waitDelivery(g9d.deliveryId, 8000);
+    t('G9 timeout: flagged + error + bounded duration', g9rec && g9rec.timedOut === true && g9rec.status === 'error' && (g9rec.summary || '').includes('timed out') && g9rec.durationMs < 6000, JSON.stringify(g9rec && { timedOut: g9rec.timedOut, durationMs: g9rec.durationMs, summary: g9rec.summary }));
+
+    t('G10 traversal/absolute/space paths rejected at create',
+      !manager.createInbound({ name: 'X', slug: 'g-evil1', actionType: 'script', scriptPath: '../escape.sh' }).ok &&
+      !manager.createInbound({ name: 'X', slug: 'g-evil2', actionType: 'script', scriptPath: '/etc/passwd' }).ok &&
+      !manager.createInbound({ name: 'X', slug: 'g-evil3', actionType: 'script', scriptPath: 'a/../../escape.sh' }).ok &&
+      !manager.createInbound({ name: 'X', slug: 'g-evil4', actionType: 'script', scriptPath: 'has space.py' }).ok, '');
+    t('G11 bad runner rejected at create', !manager.createInbound({ name: 'X', slug: 'g-badrun', actionType: 'script', scriptPath: 'echo.py', scriptRunner: 'bash' }).ok, '');
+    let gLinkOk = true;
+    try {
+      fs.symlinkSync('/etc/hostname', path.join(manager.SCRIPTS_DIR, 'link.py'));
+      gLinkOk = !manager.createInbound({ name: 'X', slug: 'g-link', actionType: 'script', scriptPath: 'link.py' }).ok;
+    } catch { /* symlinks unsupported on this FS — nothing to assert */ }
+    t('G12 symlink escape rejected at create', gLinkOk, '');
+
+    const g13 = manager.createInbound({ name: 'Skill hook', slug: 'g-skill', actionType: 'skill', skill: 'deploy-skill', scriptTimeoutMs: 5000 });
+    t('G13 skill webhook created', g13.ok && g13.webhook.actionType === 'skill' && g13.webhook.skill === 'deploy-skill', JSON.stringify(g13.ok ? g13.webhook : g13.errors));
+    t('G14 skill name required', !manager.createInbound({ name: 'X', slug: 'g-noskill', actionType: 'skill' }).ok, '');
+
+    const g15 = manager.dispatchInbound('g-skill', { event: 'deploy', message: 'go' });
+    const g15rec = await waitDelivery(g15.deliveryId, 8000);
+    t('G15 skill dispatch: payload as single JSON arg', skillCalls.length === 1 && skillCalls[0].name === 'deploy-skill' && JSON.parse(skillCalls[0].args[0]).message === 'go', JSON.stringify(skillCalls));
+    t('G16 skill success mapped to delivery', g15rec && g15rec.status === 'success' && (g15rec.summary || '').includes('skill accomplished'), JSON.stringify(g15rec && { status: g15rec.status, summary: g15rec.summary }));
+    t('G17 skill mode never calls the agent', agentCalls.length === agentCallsAtG, `${agentCalls.length} vs ${agentCallsAtG}`);
+
+    manager.runSkill = async () => ({ ok: false, error: 'skill not found: deploy-skill' });
+    const g18 = manager.dispatchInbound('g-skill', {});
+    const g18rec = await waitDelivery(g18.deliveryId, 5000);
+    t('G18 skill runner error -> error delivery', g18rec && g18rec.status === 'error' && (g18rec.summary || '').includes('skill not found'), JSON.stringify(g18rec && { status: g18rec.status, summary: g18rec.summary }));
+    manager.runSkill = origRunSkill;
+
+    const stateG = JSON.parse(fs.readFileSync(manager.STATE_FILE, 'utf8'));
+    const gEcho = stateG.inbound.find((w) => w.slug === 'g-echo');
+    const gSkill = stateG.inbound.find((w) => w.slug === 'g-skill');
+    t('G19 script fields persist in state', gEcho && gEcho.actionType === 'script' && gEcho.scriptPath === 'echo.py' && gEcho.scriptTimeoutMs === 5000, JSON.stringify(gEcho && { actionType: gEcho.actionType, scriptPath: gEcho.scriptPath, scriptTimeoutMs: gEcho.scriptTimeoutMs }));
+    t('G20 skill fields persist in state', gSkill && gSkill.actionType === 'skill' && gSkill.skill === 'deploy-skill', JSON.stringify(gSkill && { actionType: gSkill.actionType, skill: gSkill.skill }));
+
+    const g21 = manager.updateInbound('g-echo', { actionType: 'prompt', promptTemplate: 'Handle {{event}}' });
+    t('G21 update switches action mode + clears script refs', g21.ok && g21.webhook.actionType === 'prompt' && g21.webhook.scriptPath === '', JSON.stringify(g21.ok ? g21.webhook : g21.errors));
+
+    const g22 = manager.createInbound({ name: 'Missing', slug: 'g-missing', actionType: 'script', scriptPath: 'nope.py', scriptTimeoutMs: 5000 });
+    const g22d = manager.dispatchInbound('g-missing', {});
+    const g22rec = await waitDelivery(g22d.deliveryId, 5000);
+    t('G22 missing script file -> clean error delivery', g22rec && g22rec.status === 'error' && (g22rec.summary || '').includes('not found'), JSON.stringify(g22rec && g22rec.summary));
+
     // ================================================================= SECTION F
         // F1. routes: full management + public trigger flow on a real app
       const agentCalls2 = [];
@@ -424,6 +518,10 @@ function countOf(webhookId, status) {
 
     res = await fetch(`${base}/route-wh`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{not json' });
     t('F25 malformed JSON -> clean 400', res.status === 400, String(res.status));
+
+    res = await fetch(`${base}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'inbound', name: 'Route evil', slug: 'route-evil', actionType: 'script', scriptPath: '../escape.sh' }) });
+    data = await res.json();
+    t('F26 route rejects traversal script path -> 400', res.status === 400 && data.ok === false && Array.isArray(data.errors), JSON.stringify(data));
 
     srv.close();
   } catch (e) {

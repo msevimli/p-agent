@@ -1222,6 +1222,14 @@
                 and cannot be changed later.</p>
             </div>
             <div class="modal-field hidden" data-wh="inbound">
+              <label for="whActionType">Action</label>
+              <select id="whActionType" class="modal-select">
+                <option value="prompt">Prompt — send the payload to the agent</option>
+                <option value="skill">Skill — run a skill entry with the payload</option>
+                <option value="script">Script — run a sandboxed python3 / node script</option>
+              </select>
+            </div>
+            <div class="modal-field hidden" data-wh="inbound" data-wh-action="prompt">
               <label for="whPromptTemplate">Prompt template <span class="field-hint">(optional)</span></label>
               <textarea id="whPromptTemplate" rows="3" spellcheck="false"
                 placeholder='e.g.  Handle {{event}} on {{context.repo}}: {{message}}'></textarea>
@@ -1230,13 +1238,41 @@
                 <code class="sc-code">{{context.repo}}</code>, <code class="sc-code">{{raw}}</code>.
                 Blank = structured fields are used automatically.</p>
             </div>
-            <div class="modal-field hidden" data-wh="inbound">
+            <div class="modal-field hidden" data-wh="inbound" data-wh-action="prompt">
               <label for="whSessionTemplate">Session id <span class="field-hint">(optional)</span></label>
               <input id="whSessionTemplate" placeholder="e.g. wh-{{context.repo}} — blank = new chat per delivery" autocomplete="off" />
             </div>
-            <div class="modal-field hidden" data-wh="inbound">
+            <div class="modal-field hidden" data-wh="inbound" data-wh-action="prompt">
               <label for="whMaxTokens">Max tokens <span class="field-hint">(optional)</span></label>
               <input id="whMaxTokens" type="number" min="16" max="8192" step="16" value="2048" autocomplete="off" />
+            </div>
+            <div class="modal-field hidden" data-wh="inbound" data-wh-action="skill">
+              <label for="whSkill">Skill name</label>
+              <input id="whSkill" placeholder="e.g. my-deploy-skill" autocomplete="off" />
+              <p class="auto-hint">The skill's entry script is run with the payload as a single
+                JSON argument (no shell involved).</p>
+            </div>
+            <div class="modal-field hidden" data-wh="inbound" data-wh-action="script">
+              <label for="whScriptPath">Script path</label>
+              <input id="whScriptPath" placeholder="deploy/notify.py — relative to the scripts dir" autocomplete="off" />
+              <p class="auto-hint">Must stay inside
+                <code class="sc-code" id="whScriptsDirHint">the configured scripts directory</code>.
+                <code class="sc-code">..</code>, absolute and symlink escapes are rejected. The
+                payload arrives as JSON on stdin and as
+                <code class="sc-code">WEBHOOK_PAYLOAD</code> env (capped); stdout/stderr, exit
+                code and duration land in the delivery log.</p>
+            </div>
+            <div class="modal-field hidden" data-wh="inbound" data-wh-action="script">
+              <label for="whScriptRunner">Runner</label>
+              <select id="whScriptRunner" class="modal-select">
+                <option value="">auto (by extension: .py → python3, .js/.mjs/.cjs → node)</option>
+                <option value="python3">python3</option>
+                <option value="node">node</option>
+              </select>
+            </div>
+            <div class="modal-field hidden" data-wh="inbound" data-wh-action="script">
+              <label for="whScriptTimeoutMs">Timeout <span class="field-hint">(ms)</span></label>
+              <input id="whScriptTimeoutMs" type="number" min="100" max="600000" step="100" value="30000" autocomplete="off" />
             </div>
             <div class="modal-field hidden" data-wh="outbound">
               <label for="whUrl">Receiver URL</label>

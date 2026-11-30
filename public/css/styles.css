@@ -1927,3 +1927,22 @@ html.dark .wh-del-event { color: #d1d5db; }
 html.dark .wh-del-http { color: #9ca3af; }
 .wh-del-meta { margin-left: auto; font-size: 0.7rem; color: #9ca3af; white-space: nowrap; }
 html.dark .wh-del-meta { color: #6b7280; }
+.wh-del-exit {
+  color: #b45309; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+html.dark .wh-del-exit { color: #fbbf24; }
+.wh-del-detail { flex-basis: 100%; margin-top: 0.15rem; }
+.wh-del-detail summary {
+  cursor: pointer; font-size: 0.7rem; color: #6b7280; user-select: none;
+}
+html.dark .wh-del-detail summary { color: #9ca3af; }
+.wh-del-detail pre {
+  margin: 0.3rem 0 0; padding: 0.5rem 0.6rem; border-radius: 0.5rem;
+  background: rgba(128,128,128,0.08); font-size: 0.72rem; line-height: 1.45;
+  overflow-x: auto; white-space: pre-wrap; word-break: break-word;
+  color: #374151;
+}
+html.dark .wh-del-detail pre { color: #d1d5db; }
+.wh-action-cell {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.75rem;
+}

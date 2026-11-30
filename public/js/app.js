@@ -300,6 +300,12 @@
   const whPromptTemplate = $('#whPromptTemplate');
   const whSessionTemplate = $('#whSessionTemplate');
   const whMaxTokens = $('#whMaxTokens');
+  const whActionType = $('#whActionType');
+  const whSkill = $('#whSkill');
+  const whScriptPath = $('#whScriptPath');
+  const whScriptRunner = $('#whScriptRunner');
+  const whScriptTimeoutMs = $('#whScriptTimeoutMs');
+  const whScriptsDirHint = $('#whScriptsDirHint');
   const whUrl = $('#whUrl');
   const whEvtCompleted = $('#whEvtCompleted');
   const whEvtError = $('#whEvtError');
@@ -4551,6 +4557,7 @@
   const whSameToast = channelToast; // reuse the channels toast helper
   let webhooksData = null;
   let whRefreshOnClose = false; // set when a creation keeps the modal open
+  let whScriptsDir = ''; // allowed scripts dir, from the list meta
 
   function whTriggerUrl(slug) {
     return `${location.origin}/api/webhooks/${encodeURIComponent(slug)}`;
@@ -4579,6 +4586,10 @@
         outbound: Array.isArray(data.outbound) ? data.outbound : [],
         deliveries: Array.isArray(del.deliveries) ? del.deliveries : [],
       };
+      if (data.meta && data.meta.scriptsDir) {
+        whScriptsDir = data.meta.scriptsDir;
+        whScriptsDirHint.textContent = whScriptsDir;
+      }
       renderWebhooks();
     } catch (err) {
       webhooksListLoading.textContent = `⚠️ ${err.message}`;
@@ -4622,11 +4633,20 @@
       const card = document.createElement('div');
       card.className = 'model-card wh-card' + (w.enabled === false ? ' disabled' : '');
       card.setAttribute('data-wh-id', w.id);
+      const actionType = w.actionType || 'prompt';
+      const isPrompt = actionType === 'prompt';
       const promptCell =
         w.promptTemplate
           ? escapeHtml(w.promptTemplate)
           : 'message / event / context fields (auto)';
-      const sessionCell = w.sessionTemplate ? escapeHtml(w.sessionTemplate) : 'new chat per delivery';
+      const sessionCell = isPrompt
+        ? (w.sessionTemplate ? escapeHtml(w.sessionTemplate) : 'new chat per delivery')
+        : '—';
+      let actionCell;
+      if (actionType === 'skill') actionCell = `skill · ${escapeHtml(w.skill || '—')}`;
+      else if (actionType === 'script') {
+        actionCell = `${escapeHtml(w.scriptPath || '—')} · ${escapeHtml(w.scriptRunner || 'auto')}${w.scriptTimeoutMs ? ' · ' + w.scriptTimeoutMs + 'ms' : ''}`;
+      } else actionCell = promptCell;
       card.innerHTML = `
         <div class="auto-row">
           <span class="auto-ic">🔗</span>
@@ -4634,7 +4654,7 @@
             <div class="model-name">
               ${escapeHtml(w.name)}
               <span class="auto-badge ${w.enabled === false ? 'off' : 'on'}">${w.enabled === false ? 'paused' : 'active'}</span>
-              <span class="auto-badge">inbound</span>
+              <span class="auto-badge">inbound${isPrompt ? '' : ' · ' + actionType}</span>
             </div>
             <div class="model-desc">${escapeHtml(w.description || 'Trigger the agent from an external service')}</div>
             <div class="wh-url-row">
@@ -4646,12 +4666,15 @@
               <span class="wh-secret-note">${w.hasSecret ? '' : '⚠ no secret — rotate one'}</span>
             </div>
             <div class="model-grid">
-              <div class="model-cell"><span class="model-cell-label">prompt</span>
-                <span class="model-cell-value" title="${escapeHtml(promptCell)}">${promptCell}</span></div>
+              <div class="model-cell"><span class="model-cell-label">${isPrompt ? 'prompt' : 'action'}</span>
+                <span class="model-cell-value wh-action-cell" title="${escapeHtml(actionCell)}">${actionCell}</span></div>
               <div class="model-cell"><span class="model-cell-label">session</span>
                 <span class="model-cell-value" title="${escapeHtml(sessionCell)}">${sessionCell}</span></div>
-              <div class="model-cell"><span class="model-cell-label">max tokens</span>
-                <span class="model-cell-value">${w.maxTokens || 2048}</span></div>
+              ${isPrompt
+                ? `<div class="model-cell"><span class="model-cell-label">max tokens</span>
+                <span class="model-cell-value">${w.maxTokens || 2048}</span></div>`
+                : `<div class="model-cell"><span class="model-cell-label">runtime</span>
+                <span class="model-cell-value">${actionType === 'script' ? (w.scriptTimeoutMs ? w.scriptTimeoutMs + 'ms' : '30s') + ' · sandboxed' : 'skill runner'}</span></div>`}
               <div class="model-cell"><span class="model-cell-label">deliveries</span>
                 <span class="model-cell-value">${w.deliveryCount || 0} · last ${fmtWhen(w.lastDeliveryAt)}</span></div>
             </div>
@@ -4753,14 +4776,22 @@
           d.status === 'success' ? '<span class="auto-status ok">✓</span>' :
           d.status === 'error' ? '<span class="auto-status err">✗</span>' : '<span class="auto-status">···</span>';
         const when = d.at ? fmtWhen(d.at) : '—';
+        const exitChip = d.exitCode != null
+          ? `<span class="wh-del-http wh-del-exit">exit ${escapeHtml(String(d.exitCode))}${d.timedOut ? ' ⏱' : ''}</span>`
+          : '';
+        const outBlock = d.detail
+          ? `<details class="wh-del-detail"><summary>output</summary><pre>${escapeHtml(d.detail)}</pre></details>`
+          : '';
         return `<div class="wh-del-row">
           <span class="wh-del-dir ${dirCls}">${dirBadge}</span>
           <span class="auto-log-time">${when}</span>
           <span class="wh-del-event">${escapeHtml(d.event || '')}</span>
           ${status}
           ${d.httpStatus ? `<span class="wh-del-http">HTTP ${d.httpStatus}</span>` : ''}
+          ${exitChip}
           <span class="auto-log-summary" title="${escapeHtml(d.summary || '')}">${escapeHtml(d.summary || '')}</span>
-          <span class="wh-del-meta">${td}${d.sessionId ? ` · ${escapeHtml(d.sessionId)}` : ''}${d.attempts && d.attempts > 1 ? ` · ${d.attempts} tries` : ''}</span>
+          <span class="wh-del-meta">${td}${d.runner ? ` · ${escapeHtml(d.runner)}` : ''}${d.sessionId ? ` · ${escapeHtml(d.sessionId)}` : ''}${d.attempts && d.attempts > 1 ? ` · ${d.attempts} tries` : ''}</span>
+          ${outBlock}
         </div>`;
       })
       .join('');
@@ -4889,6 +4920,11 @@
     whSecretCreatedBox.classList.add('hidden');
     whCreatedSecret.textContent = '';
     whMaxTokens.value = '2048';
+    whActionType.value = 'prompt';
+    whSkill.value = '';
+    whScriptPath.value = '';
+    whScriptRunner.value = '';
+    whScriptTimeoutMs.value = '30000';
     whEvtCompleted.checked = true;
     whEvtError.checked = false;
     whEvtPing.checked = false;
@@ -4897,8 +4933,11 @@
 
   function syncWhModalFields() {
     const kind = whKindSelect.value;
+    const action = whActionType.value;
     document.querySelectorAll('#webhookForm [data-wh]').forEach((el) =>
       el.classList.toggle('hidden', el.dataset.wh !== kind));
+    document.querySelectorAll('#webhookForm [data-wh-action]').forEach((el) =>
+      el.classList.toggle('hidden', el.dataset.whAction !== action));
   }
 
   function openWhModal(webhook) {
@@ -4912,6 +4951,11 @@
       whDesc.value = webhook.description || '';
       if (isIn) {
         whSlug.value = webhook.slug || '';
+        whActionType.value = webhook.actionType || 'prompt';
+        whSkill.value = webhook.skill || '';
+        whScriptPath.value = webhook.scriptPath || '';
+        whScriptRunner.value = webhook.scriptRunner || '';
+        whScriptTimeoutMs.value = webhook.scriptTimeoutMs || '30000';
         whPromptTemplate.value = webhook.promptTemplate || '';
         whSessionTemplate.value = webhook.sessionTemplate || '';
         whMaxTokens.value = webhook.maxTokens || '2048';
@@ -4951,10 +4995,20 @@
     };
     if (kind === 'inbound') {
       body.slug = whSlug.value.trim();
-      body.promptTemplate = whPromptTemplate.value.trim();
-      body.sessionTemplate = whSessionTemplate.value.trim();
-      const mt = Number(whMaxTokens.value);
-      body.maxTokens = Number.isFinite(mt) && mt >= 16 ? Math.min(8192, Math.floor(mt)) : undefined;
+      body.actionType = whActionType.value;
+      if (body.actionType === 'skill') {
+        body.skill = whSkill.value.trim();
+      } else if (body.actionType === 'script') {
+        body.scriptPath = whScriptPath.value.trim();
+        body.scriptRunner = whScriptRunner.value || '';
+        const st = Number(whScriptTimeoutMs.value);
+        body.scriptTimeoutMs = Number.isFinite(st) && st >= 100 ? Math.floor(st) : 30000;
+      } else {
+        body.promptTemplate = whPromptTemplate.value.trim();
+        body.sessionTemplate = whSessionTemplate.value.trim();
+        const mt = Number(whMaxTokens.value);
+        body.maxTokens = Number.isFinite(mt) && mt >= 16 ? Math.min(8192, Math.floor(mt)) : undefined;
+      }
     } else {
       body.url = whUrl.value.trim();
       body.events = [
@@ -4996,6 +5050,7 @@
   webhookModalClose.addEventListener('click', closeWhModal);
   webhookFormCancel.addEventListener('click', closeWhModal);
   whKindSelect.addEventListener('change', syncWhModalFields);
+  whActionType.addEventListener('change', syncWhModalFields);
   // Backdrop click closes the modal (same behaviour as the other editors).
   webhookModal.addEventListener('click', (e) => {
     if (e.target === webhookModal) closeWhModal();

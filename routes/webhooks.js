@@ -57,7 +57,7 @@ router.use((req, _res, next) => {
 // ------------------------------------------------------------------ management
 // GET /api/webhooks — inbound + outbound endpoints (never the secrets).
 router.get('/', (_req, res) => {
-  res.json({ ok: true, ...manager.list() });
+  res.json({ ok: true, ...manager.list(), meta: manager.meta() });
 });
 
 // POST /api/webhooks — create an inbound or outbound webhook. The

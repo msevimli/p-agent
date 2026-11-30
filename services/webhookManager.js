@@ -25,9 +25,11 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { spawn } = require('child_process');
 const config = require('../config');
 const modelManager = require('./modelManager');
 const sessionStore = require('./sessionStore');
+const skillManager = require('./skillManager');
 const { runAgentSession } = require('./chatLoopback');
 
 const STATE_FILE = config.webhooksStateFile;
@@ -38,6 +40,14 @@ const URL_RE = /^https?:\/\/[^\s/$.?#].[^\s]*$/i;
 const OUTBOUND_EVENTS = ['task.completed', 'task.error', 'test.ping'];
 const SECRET_PREFIX = 'whsec_';
 const RETRY_DELAYS = [1000, 5000, 15000];
+// Inbound target modes: prompt (agent), skill (skill entry script),
+// script (a file inside the allowed scripts directory).
+const ACTION_TYPES = ['prompt', 'skill', 'script'];
+const RUNNERS = ['python3', 'node'];
+const SCRIPT_RE = /^[A-Za-z0-9._/-]+$/; // relative paths only; '..' re-checked below
+const SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const SCRIPTS_DIR = path.resolve(config.webhookScriptsDir);
+const ENV_PAYLOAD_MAX = 100000; // WEBHOOK_PAYLOAD env cap (chars); stdin carries the full payload
 
 // =====================================================================
 // Secrets (.env, never in the state file)
@@ -271,6 +281,179 @@ function clearDeliveries(opts) {
 }
 
 // =====================================================================
+// Script & skill execution ('script' / 'skill' inbound action modes)
+// =====================================================================
+
+/** Create the allowed scripts directory on demand (harmless if it exists). */
+function ensureScriptsDir() {
+  try { fs.mkdirSync(SCRIPTS_DIR, { recursive: true }); } catch { /* read-only FS etc. */ }
+}
+
+/**
+ * Resolve a script path against the allowed scripts directory, rejecting
+ * traversal ('..'), absolute escapes, weird characters, and symlink escapes
+ * (a link inside the dir pointing outside). Returns { ok, abs } or
+ * { ok:false, error } — used at create/update time AND re-checked at
+ * trigger time so a renamed/moved scripts dir can never widen the sandbox.
+ */
+function resolveScriptPath(rel) {
+  const s = typeof rel === 'string' ? rel.trim() : '';
+  if (!s) return { ok: false, error: 'script path is required' };
+  if (s.length > 300) return { ok: false, error: 'script path too long (max 300 chars)' };
+  if (/\.\.(\/|\\)/.test(s) || s === '..') {
+    return { ok: false, error: 'script path may not traverse outside the scripts directory' };
+  }
+  if (!SCRIPT_RE.test(s)) {
+    return { ok: false, error: 'script path must be relative (letters/digits/dot/dash/slash/underscore)' };
+  }
+  try {
+    ensureScriptsDir();
+    const base = path.resolve(SCRIPTS_DIR);
+    const abs = path.resolve(base, s); // normalizes any remaining '..'
+    if (abs !== base && !abs.startsWith(base + path.sep)) {
+      return { ok: false, error: 'script path escapes the scripts directory' };
+    }
+    // Symlink hardening: the FINAL target must resolve inside the sandbox.
+    const baseReal = fs.realpathSync(base);
+    if (fs.existsSync(abs)) {
+      const real = fs.realpathSync(abs);
+      if (real !== baseReal && !real.startsWith(baseReal + path.sep)) {
+        return { ok: false, error: 'script path resolves outside the scripts directory (symlink escape)' };
+      }
+    }
+    return { ok: true, abs };
+  } catch (e) {
+    return { ok: false, error: `scripts directory unavailable: ${e && e.message ? e.message : e}` };
+  }
+}
+
+/** Pick the interpreter: explicit runner wins, otherwise by extension. */
+function pickRunner(runner, abs) {
+  const r = typeof runner === 'string' ? runner.trim().toLowerCase() : '';
+  if (r) {
+    if (!RUNNERS.includes(r)) return { ok: false, error: `runner must be ${RUNNERS.join(' or ')}` };
+    return { ok: true, runner: r };
+  }
+  if (/\.py$/i.test(abs)) return { ok: true, runner: 'python3' };
+  if (/\.(js|mjs|cjs)$/i.test(abs)) return { ok: true, runner: 'node' };
+  return { ok: false, error: 'cannot infer runner from file extension — set runner "python3" or "node"' };
+}
+
+/**
+ * Run a webhook script in a bounded subprocess. The payload reaches the
+ * script TWO safe ways: as JSON on stdin (primary) and as the sanitized
+ * WEBHOOK_PAYLOAD env var (capped — no shell ever touches it, so no
+ * interpolation risk). Returns { ok, status, summary, detail, exitCode,
+ * timedOut, durationMs, runner, stdout, stderr }.
+ */
+function runWebhookScript(scriptPath, runner, timeoutMs, payload, wh) {
+  const p = resolveScriptPath(scriptPath);
+  if (!p.ok) {
+    return Promise.resolve({ ok: false, status: 'error', exitCode: null, summary: p.error, detail: '', timedOut: false, durationMs: 0, runner: runner || 'auto' });
+  }
+  const r = pickRunner(runner, p.abs);
+  if (!r.ok) {
+    return Promise.resolve({ ok: false, status: 'error', exitCode: null, summary: r.error, detail: '', timedOut: false, durationMs: 0, runner: runner || 'auto' });
+  }
+  if (!fs.existsSync(p.abs)) {
+    return Promise.resolve({ ok: false, status: 'error', exitCode: null, summary: `script not found: ${scriptPath}`, detail: '', timedOut: false, durationMs: 0, runner: r.runner });
+  }
+  const limit = Number(timeoutMs) > 0 ? Number(timeoutMs) : config.webhookScriptTimeoutMs;
+  const json = JSON.stringify(payload === undefined ? null : payload);
+  const env = {
+    ...process.env,
+    WORKSPACE_ROOT: path.resolve(config.workRoot),
+    WEBHOOK_EVENT: (payload && payload.event) || 'inbound',
+    WEBHOOK_WEBHOOK_ID: (wh && wh.slug) || '',
+    WEBHOOK_SLUG: (wh && wh.slug) || '',
+    WEBHOOK_RUNNER: r.runner,
+  };
+  if (json.length <= ENV_PAYLOAD_MAX) env.WEBHOOK_PAYLOAD = json;
+  const started = Date.now();
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(r.runner, [p.abs], { cwd: SCRIPTS_DIR, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (e) {
+      return resolve({ ok: false, status: 'error', exitCode: null, summary: `could not start script: ${e && e.message ? e.message : e}`, detail: '', timedOut: false, durationMs: Date.now() - started, runner: r.runner });
+    }
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill('SIGKILL'); } catch { /* already gone */ }
+    }, limit);
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      resolve({ ok: false, status: 'error', exitCode: null, summary: `could not start script: ${e && e.message ? e.message : e}`, detail: clip(stderr, 800), timedOut: false, durationMs: Date.now() - started, runner: r.runner });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      const durationMs = Date.now() - started;
+      if (timedOut) {
+        return resolve({
+          ok: false, status: 'error', exitCode: code, summary: `script timed out after ${limit}ms`,
+          detail: clip(stderr, 800), timedOut: true, durationMs, runner: r.runner, stdout, stderr,
+        });
+      }
+      const ok = code === 0;
+      const firstLine = String(stdout).trim().split('\n')[0] || '';
+      resolve({
+        ok,
+        status: ok ? 'success' : 'error',
+        exitCode: code,
+        summary: clip(firstLine || (ok ? 'exit 0' : `exit ${code}`), 200),
+        detail: clip((ok ? stdout : `${stdout}\n${stderr}`).trim(), 1200),
+        timedOut: false,
+        durationMs,
+        runner: r.runner,
+        stdout,
+        stderr,
+      });
+    });
+    // Deliver the payload over stdin (never argv — keeps ARG_MAX and
+    // quoting out of the picture). The write is buffered by Node, so it
+    // stays safe even if the child fails to spawn.
+    try { child.stdin.end(json); } catch { /* stdin never opened */ }
+  });
+}
+
+/**
+ * Run a webhook skill through the skill runner (bounded subprocess).
+ * The payload is passed as the skill entry's single argument (a JSON
+ * string — argv splicing, no shell involved).
+ */
+async function runWebhookSkill(wh, payload) {
+  const limit = Number(wh && wh.scriptTimeoutMs) > 0 ? Number(wh.scriptTimeoutMs) : config.webhookSkillTimeoutMs;
+  const json = JSON.stringify(payload === undefined ? null : payload);
+  const started = Date.now();
+  const res = await api.runSkill(wh.skill, [json], { timeoutMs: limit });
+  const durationMs = Date.now() - started;
+  if (!res.ok) {
+    return { ok: false, status: 'error', exitCode: null, summary: res.error || 'skill failed', detail: '', timedOut: false, durationMs, runner: 'skill' };
+  }
+  if (res.timedOut) {
+    return { ok: false, status: 'error', exitCode: null, summary: `skill timed out after ${limit}ms`, detail: clip(res.stderr, 800), timedOut: true, durationMs, runner: 'skill' };
+  }
+  const ok = res.code === 0;
+  const stdout = String(res.stdout || '');
+  const firstLine = stdout.trim().split('\n')[0] || '';
+  return {
+    ok,
+    status: ok ? 'success' : 'error',
+    exitCode: res.code,
+    summary: clip(firstLine || (ok ? 'exit 0' : `exit ${res.code}`), 200),
+    detail: clip((ok ? stdout : `${stdout}\n${res.stderr || ''}`).trim(), 1200),
+    timedOut: false,
+    durationMs,
+    runner: 'skill',
+  };
+}
+
+// =====================================================================
 // Inbound webhook CRUD
 // =====================================================================
 function publicInbound(w) {
@@ -283,6 +466,11 @@ function publicInbound(w) {
     promptTemplate: w.promptTemplate || '',
     sessionTemplate: w.sessionTemplate || '',
     maxTokens: w.maxTokens || config.webhookDefaultMaxTokens,
+    actionType: w.actionType || 'prompt',
+    skill: w.skill || '',
+    scriptPath: w.scriptPath || '',
+    scriptRunner: w.scriptRunner || '',
+    scriptTimeoutMs: w.scriptTimeoutMs != null ? w.scriptTimeoutMs : null,
     hasSecret: !!inboundSecret(w.slug),
     lastDeliveryAt: w.lastDeliveryAt || null,
     deliveryCount: w.deliveryCount || 0,
@@ -311,6 +499,31 @@ function validateInbound(body, existing) {
   if (promptTemplate.length > 8000) errs.push('promptTemplate is too long (max 8000 chars)');
   const sessionTemplate = typeof b.sessionTemplate === 'string' ? b.sessionTemplate.trim() : '';
   if (sessionTemplate.length > 500) errs.push('sessionTemplate is too long (max 500 chars)');
+  // Target mode: prompt (agent) | skill (skill entry) | script (sandboxed file).
+  const actionType = ACTION_TYPES.includes(b.actionType) ? b.actionType : 'prompt';
+  let skill = '';
+  let scriptPath = '';
+  let scriptRunner = '';
+  let scriptTimeoutMs = null;
+  if (actionType === 'skill') {
+    skill = typeof b.skill === 'string' ? b.skill.trim() : '';
+    if (!skill) errs.push('skill name is required for skill webhooks');
+    else if (!SKILL_NAME_RE.test(skill)) errs.push('skill name has invalid characters (letters/digits/dot/dash/underscore)');
+  } else if (actionType === 'script') {
+    scriptPath = typeof b.scriptPath === 'string' ? b.scriptPath.trim() : '';
+    const p = resolveScriptPath(scriptPath);
+    if (!p.ok) errs.push(p.error);
+    if (b.scriptRunner !== undefined && b.scriptRunner !== null && b.scriptRunner !== '') {
+      scriptRunner = String(b.scriptRunner).trim().toLowerCase();
+      if (!RUNNERS.includes(scriptRunner)) errs.push(`scriptRunner must be ${RUNNERS.join(' or ')}`);
+    }
+    const st = Number(b.scriptTimeoutMs);
+    if (b.scriptTimeoutMs !== undefined && b.scriptTimeoutMs !== null && b.scriptTimeoutMs !== '' &&
+        (!Number.isFinite(st) || st < 100 || st > 600000)) {
+      errs.push('scriptTimeoutMs must be between 100 and 600000');
+    }
+    scriptTimeoutMs = Number.isFinite(st) && st >= 100 ? Math.floor(st) : null;
+  }
   if (errs.length) return { ok: false, errors: errs };
   return {
     ok: true,
@@ -321,6 +534,11 @@ function validateInbound(body, existing) {
     promptTemplate,
     sessionTemplate,
     maxTokens: Number.isFinite(maxTokens) && maxTokens >= 1 ? Math.floor(maxTokens) : config.webhookDefaultMaxTokens,
+    actionType,
+    skill,
+    scriptPath,
+    scriptRunner,
+    scriptTimeoutMs,
   };
 }
 
@@ -341,6 +559,11 @@ function createInbound(body) {
     promptTemplate: v.promptTemplate,
     sessionTemplate: v.sessionTemplate,
     maxTokens: v.maxTokens,
+    actionType: v.actionType,
+    skill: v.skill,
+    scriptPath: v.scriptPath,
+    scriptRunner: v.scriptRunner,
+    scriptTimeoutMs: v.scriptTimeoutMs,
     lastDeliveryAt: null,
     deliveryCount: 0,
     createdAt: now,
@@ -367,6 +590,11 @@ function updateInbound(id, body) {
     promptTemplate: v.promptTemplate,
     sessionTemplate: v.sessionTemplate,
     maxTokens: v.maxTokens,
+    actionType: v.actionType,
+    skill: v.skill,
+    scriptPath: v.scriptPath,
+    scriptRunner: v.scriptRunner,
+    scriptTimeoutMs: v.scriptTimeoutMs,
     enabled: body && typeof body.enabled === 'boolean' ? body.enabled : existing.enabled !== false,
     updatedAt: new Date().toISOString(),
   };
@@ -484,25 +712,78 @@ function dispatchInbound(slug, payload, meta) {
   if (!w) return { ok: false, status: 404, error: 'webhook not found' };
   if (w.enabled === false) return { ok: false, status: 403, error: 'webhook is disabled' };
 
-  const prompt = buildPrompt(w, payload);
-  const sessionId = resolveSessionId(w, payload);
+  const actionType = w.actionType || 'prompt';
+  const prompt = actionType === 'prompt' ? buildPrompt(w, payload) : '';
+  const sessionId = actionType === 'prompt' ? resolveSessionId(w, payload) : null;
   const deliveryId = makeDeliveryId();
+  const eventName = (meta && meta.event) || (payload && payload.event) || 'inbound';
 
   recordDelivery({
     id: deliveryId,
     direction: 'in',
     webhookId: w.slug,
-    event: (meta && meta.event) || (payload && payload.event) || 'inbound',
+    event: eventName,
     status: 'accepted',
-    summary: prompt ? clip(prompt.split('\n')[0], 120) : '(empty payload)',
+    summary: actionType === 'prompt'
+      ? (prompt ? clip(prompt.split('\n')[0], 120) : '(empty payload)')
+      : actionType === 'script'
+        ? `running script ${w.scriptPath || ''}`
+        : `running skill ${w.skill || ''}`,
     sessionId,
   });
 
   // Queued on the webhook's own chain: this call returns immediately, the
-  // agent turn runs later and its outcome lands in the delivery log.
+  // execution (agent turn, script, or skill) runs later and its outcome
+  // lands in the delivery log.
   chainFor(slug, async () => {
     const started = Date.now();
     try {
+      if (actionType === 'script') {
+        const r = await runWebhookScript(w.scriptPath, w.scriptRunner, w.scriptTimeoutMs, payload, w);
+        const durationMs = r.durationMs || Date.now() - started;
+        updateDelivery(deliveryId, {
+          status: r.status,
+          durationMs,
+          summary: r.summary,
+          detail: r.detail,
+          exitCode: r.exitCode,
+          timedOut: r.timedOut,
+          runner: r.runner,
+          sessionId: null,
+        });
+        emitOutbound(r.ok ? 'task.completed' : 'task.error', {
+          slug: w.slug,
+          webhookId: w.slug,
+          sessionId: null,
+          deliveryId,
+          result: r.ok ? { summary: r.summary, exitCode: r.exitCode } : undefined,
+          error: r.ok ? undefined : r.summary,
+        });
+        return;
+      }
+      if (actionType === 'skill') {
+        const r = await runWebhookSkill(w, payload);
+        const durationMs = r.durationMs || Date.now() - started;
+        updateDelivery(deliveryId, {
+          status: r.status,
+          durationMs,
+          summary: r.summary,
+          detail: r.detail,
+          exitCode: r.exitCode,
+          timedOut: r.timedOut,
+          runner: r.runner,
+          sessionId: null,
+        });
+        emitOutbound(r.ok ? 'task.completed' : 'task.error', {
+          slug: w.slug,
+          webhookId: w.slug,
+          sessionId: null,
+          deliveryId,
+          result: r.ok ? { summary: r.summary, exitCode: r.exitCode } : undefined,
+          error: r.ok ? undefined : r.summary,
+        });
+        return;
+      }
       const sessions = sessionStore.load();
       let session = sessions.find((s) => s && s.id === sessionId);
       if (!session) {
@@ -910,6 +1191,23 @@ const api = {
   // agent-loop seam (defaults to the chat loopback — the same pipeline the
   // browser and Telegram use; tests swap it to avoid a live model)
   dispatchToAgent: (opts) => runAgentSession(opts),
+  // skill-runner seam for 'skill' action mode (tests swap it like
+  // dispatchToAgent); contract matches skillManager.runSkill
+  runSkill: (name, args, opts) => skillManager.runSkill(name, args, opts),
+  // script sandbox tools (exported for tests + dashboard meta)
+  SCRIPTS_DIR,
+  ACTION_TYPES,
+  RUNNERS,
+  resolveScriptPath,
+  pickRunner,
+  runWebhookScript,
+  meta: () => ({
+    scriptsDir: SCRIPTS_DIR,
+    scriptTimeoutMs: config.webhookScriptTimeoutMs,
+    skillTimeoutMs: config.webhookSkillTimeoutMs,
+    runners: RUNNERS,
+    actionTypes: ACTION_TYPES,
+  }),
 };
 
 module.exports = api;
