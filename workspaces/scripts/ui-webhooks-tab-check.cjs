@@ -136,6 +136,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     // ---- boot/default endpoints -------------------------------------------------
     if (!req.method || req.method === 'GET') {
       if (u.includes('/api/sessions')) return json([]);
+      if (u.includes('/api/fs/list')) return json({ ok: true, entries: [] });
       if (u.includes('/api/health')) return json({ server: { up: true, port: 8888 }, llama: { up: true }, contextWindow: 500000 });
       if (u.includes('/api/chat/state/')) return json({ ok: false, active: false }, 404);
       if (u.includes('/api/models/status')) return json({ ok: true, models: [], active: null });
@@ -261,6 +262,22 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   click($('#webhookModalClose')); // dismiss the secret box -> list refreshes
   await sleep(400);
   t('ui: outbound card rendered with event chips', ($('#webhooksOutboundList').textContent || '').includes('Slack notifier'), '');
+
+  // ---- 10) split-pane tool switcher includes Webhooks -----------------------------
+  t('split: switcher has a Webhooks option', !!$('#splitToolSwitcher option[value="webhooks"]'), '');
+  // Close any leftover popovers, then enter split mode and switch the tool pane.
+  click($('#splitToggleBtn'));
+  await sleep(300);
+  t('split: split mode active', !$('#toolPane').classList.contains('hidden'), '');
+  $('#splitToolSwitcher').value = 'webhooks';
+  $('#splitToolSwitcher').dispatchEvent(new window.Event('change', { bubbles: true }));
+  await sleep(400);
+  t('split: selecting Webhooks shows the view in the pane', !$('#webhooksView').classList.contains('hidden') && $('#splitToolSwitcher').value === 'webhooks', '');
+  t('split: webhook data loads into the pane', ($('#webhooksInboundList').textContent || '').includes('Docker Deploy Hook v2'), ($('#webhooksInboundList').textContent || '').slice(0, 80));
+  t('split: header shows the combined title', ($('#headerSub').textContent || '').includes('Webhooks'), $('#headerSub').textContent);
+  click($('#splitToggleBtn')); // back to single pane (pre-split view was webhooks)
+  await sleep(200);
+  t('split: split closes cleanly', !$('#splitRoot').classList.contains('split-active') && !$('#splitToggleBtn').classList.contains('active') && $('#splitDivider').classList.contains('hidden') && !$('#webhooksView').classList.contains('hidden'), '');
 
   // ---- summary ---------------------------------------------------------------------------
   const pass = results.filter((r) => r.startsWith('PASS')).length;
