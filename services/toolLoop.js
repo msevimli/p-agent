@@ -705,6 +705,11 @@ const TOPIC_TOOLS = [
     re: /memor|rememb|forget|recall/i,
     tools: ['manage_global_memory', 'update_workspace_memory'],
   },
+  {
+    topic: 'browser',
+    re: /brows|website|web ?page|homepage|navigate|open (this )?url|page at|http|https/i,
+    tools: ['browser_click', 'browser_close', 'browser_goto', 'browser_read', 'browser_type'],
+  },
 ];
 
 /**

@@ -40,6 +40,7 @@ const historyManager = require('../services/historyManager');
 const libraryManager = require('../services/libraryManager');
 const toolCallParser = require('../services/toolCallParser');
 const cascadeService = require('../services/cascade');
+const browserSessions = require('../services/browserManager');
 const automationsTools = require('../tools/automationsTools');
 const createAutomationTool = automationsTools.tools.find((t) => t.name === 'create_automation');
 
@@ -493,6 +494,9 @@ router.post('/', async (req, res) => {
   // Session id for the turn-state registry (GET /api/chat/state/:sessionId):
   // purely a re-attachment key, never part of the model history.
   const sessionId = typeof (req.body && req.body.sessionId) === 'string' ? req.body.sessionId : null;
+  // Browser-tool session scope: this whole turn (all its tool rounds) shares
+  // one browser context; different sessions never share pages/cookies.
+  browserSessions.enterSession(sessionId || 'default');
   const turnState = registerChatTurn(sessionId, res);
   const gen = req.body && typeof req.body.generation === 'object' ? req.body.generation : {};
   // Reasoning effort/visibility controller rides the gen object so EVERY

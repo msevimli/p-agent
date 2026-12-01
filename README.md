@@ -229,6 +229,39 @@ a cadence:
   automation/pause/disable keywords, and documented in the system prompt
   (template and any active override).
 
+## Headless browser tools (Playwright + Chromium)
+
+The agent has five browser tools (`browser_goto`, `browser_read`, `browser_click`,
+`browser_type`, `browser_close`) backed by a **single shared headless Chromium
+instance** (`services/browserManager.js` + `tools/browserTools.js`). The browser
+launches lazily on first use; every agent chat session gets its own isolated
+browser context (cookies/pages never leak across sessions) and the page cap
+defaults to 2 concurrent operations. Images/media/fonts are blocked by default
+to keep CPU free for the model server.
+
+Environment flags (read live, no restart needed for the first two):
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `BROWSER_BLOCK_ASSETS` | `1` (on) | `0` allows images/media/font loads |
+| `BROWSER_MAX_PAGES` | `2` | max concurrent page operations |
+| `BROWSER_IDLE_MS` | `600000` | auto-close the browser after this idle time |
+| `BROWSER_NAV_TIMEOUT_MS` | `30000` | navigation timeout |
+| `BROWSER_ACTION_TIMEOUT_MS` | `10000` | click/type/fill timeout |
+
+The browser is killed on SIGTERM/SIGINT/exit; if the Chromium process crashes
+mid-task it is detected and relaunched on the next call (read/goto retry once
+automatically, interactions never replay). Only `http/https` URLs are accepted.
+`browser_read` returns visible text capped at 4000 chars with a `[truncated]`
+marker.
+
+Smoke test (needs the browser installed):
+
+```bash
+npx playwright install chromium        # one-time, user-space (~/.cache/ms-playwright)
+node workspaces/scripts/browser-tests.js   # 36-check integration suite, local pages, no network
+```
+
 ## System resource monitor (header)
 
 Two compact circular gauges in the header (left of the model status badge)

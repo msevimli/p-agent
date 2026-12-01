@@ -208,6 +208,17 @@ module.exports = {
   webhookScriptTimeoutMs: Number(process.env.WEBHOOK_SCRIPT_TIMEOUT_MS || 30000),
   webhookSkillTimeoutMs: Number(process.env.WEBHOOK_SKILL_TIMEOUT_MS || 30000),
 
+  // --- Headless browser (Playwright) ---------------------------------------------
+  // The page-cap is read LIVE from BROWSER_BLOCK_ASSETS/BROWSER_MAX_PAGES at
+  // context creation (see services/browserManager.js) so tests can flip them.
+  browserBlockAssets: process.env.BROWSER_BLOCK_ASSETS !== '0',
+  browserMaxPages: Number(process.env.BROWSER_MAX_PAGES || 2),
+  // Idle auto-close: browser is shut down after this many ms without a call.
+  browserIdleMs: Number(process.env.BROWSER_IDLE_MS || 600000),
+  // Per-action timeouts (ms).
+  browserNavTimeoutMs: Number(process.env.BROWSER_NAV_TIMEOUT_MS || 30000),
+  browserActionTimeoutMs: Number(process.env.BROWSER_ACTION_TIMEOUT_MS || 10000),
+
   // --- Telegram channel ---------------------------------------------------------
   // Base URL for the Telegram Bot API (override in tests to a local mock).
   telegramApiBase: (process.env.TELEGRAM_API_BASE || 'https://api.telegram.org').replace(/\/+$/, ''),
