@@ -255,6 +255,10 @@ automatically, interactions never replay). Only `http/https` URLs are accepted.
 `browser_read` returns visible text capped at 4000 chars with a `[truncated]`
 marker.
 
+The dashboard has a manual Browser console under **Tools → Browser** (same
+engine, its own session): URL bar with Go (auto-read), click / type (+Enter) /
+read / close controls, live status line and an action log.
+
 Smoke test (needs the browser installed):
 
 ```bash

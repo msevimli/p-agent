@@ -129,6 +129,13 @@
                 </svg>
                 <span>Webhooks</span>
               </button>
+              <button id="browserBtn" class="sidebar-tool-item" title="Headless browser console: open pages, read, click, type">
+                <svg class="fs-ic" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                  <circle cx="12" cy="12" r="9" />
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M3 12h18M12 3c2.5 2.6 3.9 5.7 3.9 9S14.5 18.4 12 21c-2.5-2.6-3.9-5.7-3.9-9S9.5 5.6 12 3z" />
+                </svg>
+                <span>Browser</span>
+              </button>
               <button id="systemBtn" class="sidebar-tool-item" title="View and edit the active system prompt">
                 <svg class="fs-ic" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round"
@@ -548,6 +555,7 @@
                 <option value="automations">Automations</option>
                 <option value="channels">Channels</option>
                 <option value="webhooks">Webhooks</option>
+                <option value="browser">Browser</option>
                 <option value="system">System</option>
               </select>
             </div>
@@ -1189,6 +1197,50 @@
           <div id="webhooksDeliveriesList"></div>
         </div>
       </main><!-- /webhooksView -->
+
+      <!-- ===== Browser console view ===== -->
+      <main id="browserView" class="view-panel hidden flex-1 flex flex-col min-h-0 overflow-hidden">
+        <!-- top bar: back to chat + title + refresh -->
+        <div class="fe-topbar shrink-0">
+          <button id="browserBackChat" class="fe-btn-back" title="Back to chat">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
+            </svg>
+            <span>Chat</span>
+          </button>
+          <div class="fe-view-title">Browser</div>
+          <button id="browserRefresh" class="fe-btn-back" title="Refresh browser status">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round"
+                d="M4 4v6h6M20 20v-6h-6M20 9a8 8 0 0 0-14.5-3M4 15a8 8 0 0 0 14.5 3" />
+            </svg>
+            <span>Refresh</span>
+          </button>
+        </div>
+        <div class="px-4 sm:px-6 py-2.5 max-w-3xl mx-auto shrink-0 w-full">
+          <div class="br-url-row">
+            <input id="browserUrl" class="br-input" type="text" placeholder="https://example.com" spellcheck="false" autocomplete="off" />
+            <button id="browserGo" class="fe-action-btn">Go</button>
+          </div>
+          <div class="br-actions">
+            <input id="browserClickSel" class="br-input br-mini" placeholder="click: selector or text" spellcheck="false" autocomplete="off" />
+            <button id="browserClickBtn" class="fe-btn-back">Click</button>
+            <input id="browserTypeSel" class="br-input br-mini" placeholder="field selector" spellcheck="false" autocomplete="off" />
+            <input id="browserTypeText" class="br-input br-mini" placeholder="text…" spellcheck="false" autocomplete="off" />
+            <label class="br-check" title="Press Enter in the field after typing">
+              <input id="browserTypeSubmit" type="checkbox" /> Enter
+            </label>
+            <button id="browserTypeBtn" class="fe-btn-back">Type</button>
+            <button id="browserReadBtn" class="fe-btn-back">Read page</button>
+            <button id="browserCloseBtn" class="fe-btn-back br-close">Close session</button>
+          </div>
+          <div id="browserStatus" class="br-status">Idle — open a URL above to start a browser session.</div>
+        </div>
+        <div id="browserOutput" class="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 pb-6 max-w-3xl mx-auto w-full">
+          <pre id="browserText" class="br-text">No page loaded yet.</pre>
+          <div id="browserLog"></div>
+        </div>
+      </main><!-- /browserView -->
 
       <!-- ===== Webhook editor modal ===== -->
       <div id="webhookModal" class="modal-backdrop hidden">

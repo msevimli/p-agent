@@ -47,6 +47,7 @@ app.use('/api/channels', require('./routes/channels'));
 app.use('/api/system', require('./routes/system'));
 app.use('/api/system/prompt', require('./routes/systemPrompt'));
 app.use('/api/webhooks', require('./routes/webhooks'));
+app.use('/api/browser', require('./routes/browser'));
 
 // Malformed JSON bodies (any API) → clean 400 instead of Express's HTML error.
 app.use((err, _req, res, next) => {

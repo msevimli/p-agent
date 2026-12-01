@@ -306,6 +306,23 @@
   const whScriptRunner = $('#whScriptRunner');
   const whScriptTimeoutMs = $('#whScriptTimeoutMs');
   const whScriptsDirHint = $('#whScriptsDirHint');
+  const browserViewEl = $('#browserView');
+  const browserBtn = $('#browserBtn');
+  const browserBackChat = $('#browserBackChat');
+  const browserRefresh = $('#browserRefresh');
+  const browserUrl = $('#browserUrl');
+  const browserGo = $('#browserGo');
+  const browserReadBtn = $('#browserReadBtn');
+  const browserClickSel = $('#browserClickSel');
+  const browserClickBtn = $('#browserClickBtn');
+  const browserTypeSel = $('#browserTypeSel');
+  const browserTypeText = $('#browserTypeText');
+  const browserTypeSubmit = $('#browserTypeSubmit');
+  const browserTypeBtn = $('#browserTypeBtn');
+  const browserCloseBtn = $('#browserCloseBtn');
+  const browserStatus = $('#browserStatus');
+  const browserText = $('#browserText');
+  const browserLog = $('#browserLog');
   const whUrl = $('#whUrl');
   const whEvtCompleted = $('#whEvtCompleted');
   const whEvtError = $('#whEvtError');
@@ -385,6 +402,7 @@
     automations: automationsViewEl,
     channels: channelsViewEl,
     webhooks: webhooksViewEl,
+    browser: browserViewEl,
     system: systemViewEl,
   };
   const SUBTITLES = {
@@ -397,6 +415,7 @@
     automations: 'Automations',
     channels: 'Channels',
     webhooks: 'Webhooks',
+    browser: 'Browser',
     system: 'System',
   };
   const NAV_BTNS = {
@@ -409,6 +428,7 @@
     automations: automationsBtn,
     channels: channelsBtn,
     webhooks: webhooksBtn,
+    browser: browserBtn,
     system: systemBtn,
   };
 
@@ -438,7 +458,7 @@
   // tool views keep their own state, so opening/working on a tool never
   // touches the chat conversation (and vice versa). The tool views are
   // the SAME panels as single-pane mode — nothing is duplicated.
-  const SPLIT_TOOLS = ['files', 'skills', 'memory', 'models', 'library', 'automations', 'channels', 'webhooks', 'system'];
+  const SPLIT_TOOLS = ['files', 'skills', 'memory', 'models', 'library', 'automations', 'channels', 'webhooks', 'browser', 'system'];
   const SPLIT_MIN_CHAT = 300; // px — never drag the chat pane narrower
   const SPLIT_MIN_TOOL = 300; // px — tool pane min-width (styles.css)
   const SPLIT_DIVIDER_W = 8;  // px — #splitDivider width (styles.css)
@@ -456,6 +476,7 @@
     else if (name === 'automations') loadAutomations();
     else if (name === 'channels') loadChannels();
     else if (name === 'webhooks') loadWebhooks();
+    else if (name === 'browser') loadBrowser();
     else if (name === 'system') loadSystemPrompt();
   }
 
@@ -4535,6 +4556,128 @@
     }
   }
 
+  // =====================================================================
+  // Browser console (Tools -> Browser)
+  // =====================================================================
+  const brSetStatus = (html, cls) => {
+    browserStatus.innerHTML = html;
+    browserStatus.className = 'br-status' + (cls ? ' ' + cls : '');
+  };
+  const brLog = (html) => {
+    const row = document.createElement('div');
+    row.className = 'br-log-line';
+    row.innerHTML = html;
+    browserLog.prepend(row);
+    while (browserLog.children.length > 8) browserLog.lastChild.remove();
+  };
+  const brLoading = (btn, on) => { btn.disabled = on; };
+
+  async function brPost(path, body) {
+    const res = await fetch('/api/browser/' + path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    });
+    return res.json();
+  }
+
+  async function loadBrowser() {
+    try {
+      const r = await (await fetch('/api/browser/status')).json();
+      if (r.ok && r.up) {
+        brSetStatus(`● browser up · ${r.busy}/${r.maxPages} pages busy · ${r.contexts} session context${r.contexts === 1 ? '' : 's'}${r.disconnects ? ' · ⚠ recovered ' + r.disconnects + ' crash(es)' : ''}`, 'br-on');
+        return;
+      }
+      if (r.ok) {
+        brSetStatus('○ browser idle — launches on first use', '');
+        return;
+      }
+      brSetStatus('⚠ ' + escapeHtml(r.error || 'failed to read browser status'), 'br-err');
+    } catch (e) {
+      brSetStatus('⚠ ' + escapeHtml(e.message || String(e)), 'br-err');
+    }
+  }
+
+  async function brGo() {
+    const url = browserUrl.value.trim();
+    if (!url) {
+      brSetStatus('⚠ enter a URL first', 'br-err');
+      return;
+    }
+    brLoading(browserGo, true);
+    brSetStatus('⏳ opening ' + escapeHtml(url) + ' …', '');
+    const r = await brPost('goto', { url });
+    if (r.ok) {
+      brSetStatus(`✔ ${escapeHtml(r.title || r.url)} — HTTP ${r.status == null ? '?' : r.status} · ${r.url} (${r.ms}ms)`, 'br-on');
+      brLog(`▶ goto <b>${escapeHtml(url)}</b> → <b>${escapeHtml(r.title || '')}</b> · HTTP ${r.status} · ${r.ms}ms`);
+      await brRead(true);
+    } else {
+      brSetStatus('⚠ ' + escapeHtml(r.error || 'could not open the page'), 'br-err');
+      brLog(`✕ goto <b>${escapeHtml(url)}</b> → ${escapeHtml((r.error || '').slice(0, 120))}`);
+    }
+    brLoading(browserGo, false);
+  }
+
+  async function brRead(silent) {
+    const r = await brPost('read', {});
+    if (r.ok) {
+      if (!silent) brSetStatus(`✔ read ${r.chars} chars from ${escapeHtml(r.title || r.url)}${r.truncated ? ' — capped at 4000' : ''}`, 'br-on');
+      browserText.textContent = r.content || '(empty page — no visible text)';
+      brLog(r.truncated ? `▼ read ${r.chars} chars (truncated to 4000)` : `▼ read ${r.chars} chars`);
+    } else {
+      brSetStatus('⚠ ' + escapeHtml(r.error || 'read failed'), 'br-err');
+    }
+  }
+
+  async function brClick() {
+    const target = browserClickSel.value.trim();
+    if (!target) {
+      brSetStatus('⚠ enter a selector or visible text to click', 'br-err');
+      return;
+    }
+    brLoading(browserClickBtn, true);
+    const r = await brPost('click', { target });
+    if (r.ok) {
+      brSetStatus(`✔ clicked <b>${escapeHtml(target)}</b> (${r.via || 'css'}) — now at ${escapeHtml(r.url)}`, 'br-on');
+      brLog(`▶ click <b>${escapeHtml(target)}</b> (${r.via || 'css'}) → ${escapeHtml(r.url)}`);
+    } else {
+      brSetStatus('⚠ ' + escapeHtml(r.error || 'click failed'), 'br-err');
+    }
+    brLoading(browserClickBtn, false);
+  }
+
+  async function brType() {
+    const selector = browserTypeSel.value.trim();
+    const text = browserTypeText.value;
+    if (!selector || !text) {
+      brSetStatus('⚠ both a field selector and text are required', 'br-err');
+      return;
+    }
+    const submit = browserTypeSubmit.checked;
+    brLoading(browserTypeBtn, true);
+    const r = await brPost('type', { selector, text, submit });
+    if (r.ok) {
+      brSetStatus(`✔ typed ${r.chars} chars into <b>${escapeHtml(selector)}</b>${submit ? ' + Enter' : ''}`, 'br-on');
+      brLog(`▶ type <b>${escapeHtml(selector)}</b> "${escapeHtml(text.slice(0, 40))}${text.length > 40 ? '…' : ''}"${submit ? ' + Enter' : ''}`);
+    } else {
+      brSetStatus('⚠ ' + escapeHtml(r.error || 'type failed'), 'br-err');
+    }
+    brLoading(browserTypeBtn, false);
+  }
+
+  async function brClose() {
+    brLoading(browserCloseBtn, true);
+    const r = await brPost('close', {});
+    if (r.ok) {
+      brSetStatus(r.closed ? '✖ session closed — a fresh context starts on next use' : '○ nothing open — session already closed', '');
+      browserText.textContent = 'No page loaded yet.';
+      brLog('✖ close session');
+    } else {
+      brSetStatus('⚠ ' + escapeHtml(r.error || 'close failed'), 'br-err');
+    }
+    brLoading(browserCloseBtn, false);
+  }
+
   function channelToast(msg) {
     let toast = document.getElementById('skillToast');
     if (!toast) {
@@ -5057,7 +5200,16 @@
   });
 
   webhooksBtn.addEventListener('click', () => { showView('webhooks'); closeSidebar(); });
+  browserBtn.addEventListener('click', () => { showView('browser'); closeSidebar(); });
   webhooksBackChat.addEventListener('click', () => showView('chat'));
+  browserBackChat.addEventListener('click', () => showView('chat'));
+  browserRefresh.addEventListener('click', loadBrowser);
+  browserGo.addEventListener('click', brGo);
+  browserUrl.addEventListener('keydown', (e) => { if (e.key === 'Enter') brGo(); });
+  browserReadBtn.addEventListener('click', () => brRead(false));
+  browserClickBtn.addEventListener('click', brClick);
+  browserTypeBtn.addEventListener('click', brType);
+  browserCloseBtn.addEventListener('click', brClose);
   webhooksRefresh.addEventListener('click', () => loadWebhooks());
   webhooksAddBtn.addEventListener('click', () => openWhModal(null));
 

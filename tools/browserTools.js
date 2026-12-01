@@ -240,4 +240,4 @@ const closeTool = {
   },
 };
 
-module.exports = { tools: [gotoTool, readTool, clickTool, typeTool, closeTool], OUTPUT_CAP, TRUNC_MARKER }; // eslint-disable-line max-len
+module.exports = { tools: [gotoTool, readTool, clickTool, typeTool, closeTool], OUTPUT_CAP, TRUNC_MARKER, validateUrl, compactText }; // eslint-disable-line max-len
