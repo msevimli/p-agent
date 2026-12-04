@@ -130,6 +130,7 @@ const sdkJs = fs.readFileSync(path.join(ROOT, 'public', 'js', 'plugin-sdk.js'), 
       }
       return json(200, { ok: true, settings: settings[id] || {} });
     }
+    if (p === '/api/plugins/ticker/health') return json(200, { ok: true, plugin: 'ticker', upstreamConnected: true, clientCount: 1, baseUrl: 'http://localhost:3777' });
     if (p === '/api/sessions' && opts.method === 'POST') return json(200, { ok: true, id: 's1' });
     if (p === '/api/sessions') return json(200, []);
     if (p === '/api/chat') {
@@ -239,6 +240,11 @@ const sdkJs = fs.readFileSync(path.join(ROOT, 'public', 'js', 'plugin-sdk.js'), 
 
   const apiResp = await fw.PAgentPluginSDK.api('/api/plugins', {});
   t('F5 SDK api() proxies host fetches', apiResp && apiResp.ok === true && Array.isArray(apiResp.data.plugins));
+
+  // The dashboard-health pattern that broke: api() resolves to {status, ok,
+  // data} — fields must be read off .data, never off the wrapper.
+  const health = await fw.PAgentPluginSDK.api('/api/plugins/ticker/health', {});
+  t('F5b SDK api() unwraps .data for dashboard health', health && health.ok === true && health.data && health.data.upstreamConnected === true && health.data.clientCount === 1);
 
   const notifyP = fw.PAgentPluginSDK.notify('toasted!');
   await notifyP;

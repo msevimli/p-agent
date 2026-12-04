@@ -5430,6 +5430,11 @@
         src += '#' + repr(m.ui.defaultRoute).replace(/^#/, '');
       }
       frame.setAttribute('src', src);
+    } else if (frame && frame.getAttribute('src')) {
+      // Already open — reload the dashboard so fresh content (e.g. updated
+      // plugin assets or settings) is picked up; re-assigning the same src
+      // would be a no-op in the browser.
+      try { frame.contentWindow.location.reload(); } catch { /* not ready */ }
     }
   }
 

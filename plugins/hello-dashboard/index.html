@@ -137,7 +137,7 @@
       });
 
       sdk.api('/api/plugins/hello-dashboard/info').then(function (info) {
-        $('infoLine').textContent = 'greeting: "' + info.greeting + '" · uptime ' + Math.round(info.uptimeMs / 1000) + 's';
+        $('infoLine').textContent = 'greeting: "' + info.data.greeting + '" · uptime ' + Math.round(info.data.uptimeMs / 1000) + 's';
       }).catch(function (e) { $('infoLine').textContent = 'failed: ' + e.message; });
 
       $('btnAgent').addEventListener('click', function () {

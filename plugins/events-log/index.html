@@ -189,11 +189,12 @@
 
       function refreshHealth() {
         sdk.api('/api/plugins/events-log/health').then(function (h) {
-          $('conn').textContent = h.upstreamConnected ? 'upstream OK' : 'upstream down (retrying)';
-          $('clients').textContent = String(h.clientCount);
-          setLive(h.upstreamConnected && window._streamOpen);
-          if (!h.upstreamConnected) {
-            $('conn').textContent = 'upstream down · ' + h.baseUrl + ' (retrying)';
+          var data = h && h.data; // SDK api() resolves to {status, ok, data}
+          $('conn').textContent = data && data.upstreamConnected ? 'upstream OK' : 'upstream down (retrying)';
+          $('clients').textContent = String(data ? data.clientCount : 0);
+          setLive(!!(data && data.upstreamConnected && window._streamOpen));
+          if (!data || !data.upstreamConnected) {
+            $('conn').textContent = 'upstream down · ' + (data && data.baseUrl) + ' (retrying)';
           }
         }).catch(function () { $('conn').textContent = 'health unavailable'; });
       }
