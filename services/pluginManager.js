@@ -607,6 +607,23 @@ function mountAllRuntimes(app) {
 }
 
 /**
+ * Shared live dispatcher for /api/plugins/<id>/... — mounted once (before the
+ * SPA fallback) so plugins installed at RUNTIME also get their routes, even
+ * though their per-plugin dispatchers get appended after the fallback by
+ * Express (app.use() appends). Reads the CURRENT runtime per request, so a
+ * dangling runtime never answers stale routes.
+ */
+function runtimeDispatcher() {
+  return (req, res) => {
+    const rt = runtimes.get(req.params.id);
+    if (!rt || !rt.router) {
+      return res.status(404).json({ ok: false, error: 'plugin not loaded or no routes registered' });
+    }
+    return rt.router(req, res);
+  };
+}
+
+/**
  * /plugin-assets/<id>/<file> — static files from a plugin directory.
  * The path is sandboxed: '..' escapes, absolute paths and unknown
  * extensions are rejected. Works for disabled plugins too (their UI stays
@@ -840,6 +857,7 @@ module.exports = {
   reload,
   mountRuntime,
   mountAllRuntimes,
+  runtimeDispatcher,
   assetsRouter,
   installFrom,
   scaffold,

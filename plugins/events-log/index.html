@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Trading Events Log — plugin</title>
+  <style>
+    :root { --accent: #8b5cf6; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100%;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: transparent; color: #e5e7eb;
+      padding: 1.25rem 1.5rem;
+    }
+    .wrap { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 0.9rem; }
+    h1 { margin: 0; font-size: 1.25rem; display: flex; align-items: center; gap: 0.6rem; }
+    h1 .dot { width: .55rem; height: .55rem; border-radius: 999px; background: #6b7280; box-shadow: 0 0 10px #6b7280; transition: background .3s, box-shadow .3s; }
+    h1 .dot.live { background: #34d399; box-shadow: 0 0 10px #34d399; }
+    .card {
+      background: rgba(17, 24, 39, 0.72); border: 1px solid rgba(148, 163, 184, 0.18);
+      border-radius: 0.9rem; padding: 1rem 1.1rem;
+    }
+    .card h2 { margin: 0 0 0.7rem; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.08em; color: #9ca3af; }
+    .row { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; }
+    .meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 0.5rem; }
+    .meta div { background: rgba(31, 41, 55, 0.7); border-radius: 0.6rem; padding: 0.5rem 0.7rem; }
+    .meta b { display: block; font-size: 0.68rem; color: #6b7280; text-transform: uppercase; letter-spacing: 0.06em; }
+    .meta span { font-size: 0.9rem; }
+    label { font-size: 0.8rem; color: #9ca3af; display: block; margin: 0.6rem 0 0.25rem; }
+    input {
+      width: 100%; background: #111827; color: #e5e7eb;
+      border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 0.55rem;
+      padding: 0.5rem 0.7rem; font-size: 0.9rem;
+    }
+    button {
+      background: var(--accent); color: white; border: none; cursor: pointer;
+      padding: 0.5rem 0.9rem; border-radius: 0.55rem; font-size: 0.85rem; font-weight: 600;
+      transition: filter 0.15s;
+    }
+    button:hover { filter: brightness(1.12); }
+    button.ghost { background: rgba(148, 163, 184, 0.15); color: #e5e7eb; }
+    .flash { font-size: 0.8rem; min-height: 1.1em; color: #34d399; }
+    .flash.err { color: #f87171; }
+    .chips { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+    .chip {
+      font-size: 0.72rem; background: rgba(148, 163, 184, 0.12); color: #cbd5e1;
+      border: 1px solid rgba(148, 163, 184, 0.25); padding: 0.2rem 0.6rem; border-radius: 999px;
+      cursor: pointer; transition: all 0.15s;
+    }
+    .chip.on { background: rgba(139, 92, 246, 0.18); color: #c4b5fd; border-color: rgba(139, 92, 246, 0.5); }
+    .log { display: flex; flex-direction: column; gap: 0.45rem; max-height: 420px; overflow-y: auto; }
+    .entry {
+      background: rgba(31, 41, 55, 0.65); border-left: 3px solid #6b7280;
+      border-radius: 0.5rem; padding: 0.45rem 0.7rem; font-size: 0.8rem;
+      display: flex; flex-direction: column; gap: 0.25rem;
+    }
+    .entry .top { display: flex; align-items: center; gap: 0.5rem; }
+    .entry .time { color: #6b7280; font-size: 0.72rem; flex-shrink: 0; }
+    .entry .type {
+      font-size: 0.68rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;
+      background: rgba(139, 92, 246, 0.16); color: #c4b5fd; border-radius: 999px; padding: 0.1rem 0.5rem;
+    }
+    .entry[data-type="alert"] { border-left-color: #f59e0b; }
+    .entry[data-type="alert"] .type { background: rgba(245, 158, 11, 0.16); color: #fcd34d; }
+    .entry[data-type="condition_log"] { border-left-color: #3b82f6; }
+    .entry[data-type="condition_log"] .type { background: rgba(59, 130, 246, 0.16); color: #93c5fd; }
+    .entry[data-type="paper_bot"] { border-left-color: #ec4899; }
+    .entry[data-type="paper_bot"] .type { background: rgba(236, 72, 153, 0.16); color: #f9a8d4; }
+    .entry[data-type="trade_upsert"] { border-left-color: #10b981; }
+    .entry[data-type="trade_upsert"] .type { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; }
+    .entry .payload { color: #9ca3af; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.74rem; white-space: pre-wrap; word-break: break-word; }
+    code { background: #1f2937; padding: 0.1rem 0.35rem; border-radius: 0.3rem; font-size: 0.82em; }
+    .empty { color: #6b7280; font-size: 0.85rem; text-align: center; padding: 1rem 0; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1><span class="dot" id="liveDot"></span><span id="title">Trading Events Log</span></h1>
+
+    <div class="card meta">
+      <div><b>Plugin id</b><span id="mId">…</span></div>
+      <div><b>Version</b><span id="mVer">…</span></div>
+      <div><b>Connection</b><span id="conn">connecting…</span></div>
+      <div><b>Clients</b><span id="clients">0</span></div>
+    </div>
+
+    <div class="card">
+      <h2>Settings <i>(persisted per plugin)</i></h2>
+      <label for="inBaseUrl">Terminal base URL <span style="color:#6b7280">(applies after plugin reload)</span></label>
+      <input id="inBaseUrl" autocomplete="off" />
+      <label for="inMax">Max events to keep</label>
+      <input id="inMax" type="number" min="10" max="5000" autocomplete="off" />
+      <div class="row" style="margin-top:0.9rem">
+        <button id="btnSave">Save settings</button>
+        <span class="flash" id="flash"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Event stream <span style="text-transform:none;letter-spacing:0">(<code>GET /api/plugins/events-log/stream</code> ← terminal <code>/api/events</code>)</span></h2>
+      <div class="row" style="margin-bottom:0.7rem">
+        <span class="chips" id="filters"></span>
+        <button id="btnClear" class="ghost" style="margin-left:auto">Clear</button>
+      </div>
+      <div class="log" id="log"></div>
+    </div>
+  </div>
+
+  <script src="/js/plugin-sdk.js"></script>
+  <script>
+    (function () {
+      var sdk = window.PAgentPluginSDK;
+      var $ = function (id) { return document.getElementById(id); };
+      var events = [];
+      var filterType = null;
+      var TYPES = ['alert', 'condition_log', 'paper_bot', 'trade_upsert', 'trade_deleted'];
+
+      function flash(text, isErr) {
+        var f = $('flash');
+        f.textContent = text;
+        f.className = 'flash' + (isErr ? ' err' : '');
+        clearTimeout(flash._t);
+        flash._t = setTimeout(function () { f.textContent = ''; }, 3500);
+      }
+
+      function setLive(on) {
+        $('liveDot').className = 'dot' + (on ? ' live' : '');
+      }
+
+      function buildFilters() {
+        var chips = $('filters');
+        chips.textContent = '';
+        ['all'].concat(TYPES).forEach(function (t) {
+          var b = document.createElement('span');
+          b.className = 'chip' + (filterType === t || (t === 'all' && !filterType) ? ' on' : '');
+          b.textContent = t;
+          b.addEventListener('click', function () {
+            filterType = t === 'all' ? null : t;
+            buildFilters();
+            render();
+          });
+          chips.appendChild(b);
+        });
+      }
+
+      function render() {
+        var log = $('log');
+        var show = filterType ? events.filter(function (e) { return e.event === filterType; }) : events;
+        log.textContent = '';
+        if (!show.length) {
+          var d = document.createElement('div');
+          d.className = 'empty';
+          d.textContent = events.length ? 'No events of this type yet — waiting…' : 'Waiting for events from the terminal (retry: 3s)…';
+          log.appendChild(d);
+          return;
+        }
+        show.slice().reverse().forEach(function (e) {
+          var el = document.createElement('div');
+          el.className = 'entry';
+          el.dataset.type = e.event;
+          var top = document.createElement('div');
+          top.className = 'top';
+          var t = document.createElement('span');
+          t.className = 'time';
+          var d = new Date(e.at);
+          t.textContent = d.toLocaleTimeString() + '.' + String(d.getMilliseconds()).padStart(3, '0');
+          var ty = document.createElement('span');
+          ty.className = 'type';
+          ty.textContent = e.event;
+          top.appendChild(t);
+          top.appendChild(ty);
+          el.appendChild(top);
+          var p = document.createElement('div');
+          p.className = 'payload';
+          p.textContent = typeof e.data === 'string' ? e.data : JSON.stringify(e.data, null, 1);
+          el.appendChild(p);
+          log.appendChild(el);
+        });
+        log.scrollTop = log.scrollHeight;
+      }
+
+      function pushEvent(e) {
+        events.push(e);
+        var max = window._maxEvents || 200;
+        if (events.length > max) events.splice(0, events.length - max);
+        render();
+      }
+
+      function refreshHealth() {
+        sdk.api('/api/plugins/events-log/health').then(function (h) {
+          $('conn').textContent = h.upstreamConnected ? 'upstream OK' : 'upstream down (retrying)';
+          $('clients').textContent = String(h.clientCount);
+          setLive(h.upstreamConnected && window._streamOpen);
+          if (!h.upstreamConnected) {
+            $('conn').textContent = 'upstream down · ' + h.baseUrl + ' (retrying)';
+          }
+        }).catch(function () { $('conn').textContent = 'health unavailable'; });
+      }
+
+      sdk.getManifest().then(function (m) {
+        $('title').textContent = m.name;
+        $('mId').textContent = m.id;
+        $('mVer').textContent = m.version;
+      }).catch(function (e) { $('title').textContent = 'SDK error: ' + e.message; });
+
+      sdk.getSettings().then(function (s) {
+        $('inBaseUrl').value = s.baseUrl || 'http://localhost:3777';
+        $('inMax').value = s.maxEvents || 200;
+        window._maxEvents = s.maxEvents || 200;
+      }).catch(function (e) { flash('settings: ' + e.message, true); });
+
+      function openStream() {
+        var es;
+        try { es = new EventSource('/api/plugins/events-log/stream'); }
+        catch (e) { $('conn').textContent = 'EventSource failed: ' + e.message; return; }
+        window._streamOpen = false;
+        es.onopen = function () { window._streamOpen = true; refreshHealth(); };
+        es.onerror = function () {
+          window._streamOpen = false;
+          setLive(false);
+          $('conn').textContent = 'stream disconnected — reconnecting…';
+        };
+        es.addEventListener('message', function (ev) { pushEvent({ event: 'message', data: parseData(ev.data), at: Date.now() }); });
+        TYPES.forEach(function (t) {
+          es.addEventListener(t, function (ev) { pushEvent({ event: t, data: parseData(ev.data), at: Date.now() }); });
+        });
+        function parseData(raw) { try { return JSON.parse(raw); } catch (e) { return raw; } }
+      }
+
+      $('btnSave').addEventListener('click', function () {
+        sdk.saveSettings({
+          baseUrl: $('inBaseUrl').value.trim() || 'http://localhost:3777',
+          maxEvents: Math.max(10, Math.min(5000, parseInt($('inMax').value, 10) || 200)),
+        }).then(function (merged) {
+          window._maxEvents = merged.maxEvents;
+          flash('Saved ✓ — reload the plugin via the Plugin Manager to apply a new base URL');
+        }).catch(function (e) { flash(e.message, true); });
+      });
+
+      $('btnClear').addEventListener('click', function () {
+        events = [];
+        render();
+        flash('Log cleared');
+      });
+
+      buildFilters();
+      openStream();
+      refreshHealth();
+      setInterval(refreshHealth, 10000);
+    })();
+  </script>
+</body>
+</html>

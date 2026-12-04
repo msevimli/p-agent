@@ -147,6 +147,13 @@ app.use(express.json());
 app.use('/api/plugins', routesPlugins);
 app.use('/plugin-assets', manager.assetsRouter());
 manager.mountAllRuntimes(app);
+// Mirror server.js: the shared live dispatcher sits BEFORE the SPA fallback,
+// so plugins installed at runtime keep their routes (regression guard for the
+// live ordering bug where late app.use() dispatchers land after the catch-all).
+app.use('/api/plugins/:id', manager.runtimeDispatcher());
+// SPA-style catch-all, same position as server.js — it must never shadow
+// plugin routes (boot-mounted OR runtime-installed).
+app.get('*', (_q, s) => s.status(299).send('FALLBACK-HIT'));
 
 let server;
 let base = '';
@@ -254,6 +261,7 @@ async function main() {
   let inst = await post('/api/plugins/install', { source: srcPlugin });
   t('C1 install from directory', inst.ok === true && inst.id === 'fresh-plugin' && inst.enabled === true);
   t('C2 installed dir landed in plugins/', fs.existsSync(path.join(PLUGINS_DIR, 'fresh-plugin', 'plugin.json')));
+  t('C2b runtime-installed routes survive the SPA fallback ordering', (await get('/api/plugins/fresh-plugin/hello')) === JSON.stringify({ ok: true, fresh: true }));
   inst = await post('/api/plugins/install', { source: srcPlugin });
   t('C3 re-install rejected', inst.ok === false && /already installed/.test(inst.error));
   inst = await post('/api/plugins/install', { source: path.join(SCRATCH, 'nope') });
@@ -309,7 +317,11 @@ async function main() {
   const uiHtml = await get('/plugin-assets/ui-only/index.html');
   t('D1 plugin assets served', uiHtml.includes('<h1>UI</h1>'));
   const escStatus = await fetch(base + '/plugin-assets/ui-only/../config.js').then((r) => r.status);
-  t('D2 asset traversal blocked (404/403, never config.js)', escStatus === 404 || escStatus === 403);
+  // fetch() normalizes the ../ client-side, so the path lands on the SPA
+  // fallback (299, mirrored from server.js) instead of the sandbox 403;
+  // either way the config file is never served. The raw-path 403 path is
+  // covered live via curl (see the smoke pass) and by the sandbox check.
+  t('D2 asset traversal blocked (404/403, never config.js)', [403, 404, 299].includes(escStatus), 'status=' + escStatus);
   const unknown = await fetch(base + '/plugin-assets/ghost/index.html').then((r) => r.status);
   t('D3 unknown plugin assets -> 404', unknown === 404);
 

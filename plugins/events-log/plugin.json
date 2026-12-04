@@ -1,0 +1,30 @@
+{
+  "id": "events-log",
+  "name": "Trading Events Log",
+  "version": "1.0.0",
+  "description": "Subscribes to the local trading terminal's Server-Sent Events feed at /api/events and shows a live log of alerts, condition logs and paper-trade events.",
+  "author": "P-Agent",
+  "icon": "📡",
+  "entry": "index.js",
+  "ui": {
+    "entry": "index.html",
+    "navLabel": "Events Log",
+    "defaultRoute": "/"
+  },
+  "permissions": [],
+  "settingsSchema": [
+    {
+      "key": "baseUrl",
+      "label": "Terminal base URL",
+      "type": "text",
+      "default": "http://localhost:3777",
+      "placeholder": "http://localhost:3777"
+    },
+    {
+      "key": "maxEvents",
+      "label": "Max events to keep in the log",
+      "type": "number",
+      "default": 200
+    }
+  ]
+}

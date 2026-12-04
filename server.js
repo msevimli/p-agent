@@ -55,6 +55,10 @@ app.use('/plugin-assets', pluginManager.assetsRouter());
 // Per-plugin runtime dispatchers (/api/plugins/<id>/...) — mounted AFTER the
 // manager router so manager routes always win; load happens at boot below.
 pluginManager.mountAllRuntimes(app);
+// Shared live dispatcher — also mounted BEFORE the SPA fallback so plugins
+// installed at RUNTIME get their routes even though Express appends their
+// per-plugin dispatchers after the fallback.
+app.use('/api/plugins/:id', pluginManager.runtimeDispatcher());
 
 // Malformed JSON bodies (any API) → clean 400 instead of Express's HTML error.
 app.use((err, _req, res, next) => {
