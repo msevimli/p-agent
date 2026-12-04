@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>plife — Local AI Agent</title>
+  <title>p-agent — Local AI Agent</title>
 
   <!-- Tailwind (Play CDN) -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -143,6 +143,31 @@
                 </svg>
                 <span>System</span>
               </button>
+              <!-- Plugins: collapsible parent menu — the Plugin Manager + one
+                   sub-item per ENABLED plugin that ships a ui dashboard
+                   (rendered dynamically by renderPluginNav). -->
+              <div class="plugin-nav">
+                <button class="section-header plugin-nav-header" data-section="plugin-nav" title="Toggle plugins">
+                  <svg class="chev" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
+                  </svg>
+                  <span>Plugins</span>
+                  <span id="pluginNavBadge" class="plugin-nav-badge hidden" title="Enabled plugins with a dashboard"></span>
+                </button>
+                <div class="plugin-nav-body">
+                  <div class="section-body-inner">
+                    <button id="pluginsBtn" class="sidebar-tool-item" title="Install, configure and manage plugins">
+                      <svg class="fs-ic" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round"
+                          d="M4 8a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8z" />
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v12" />
+                      </svg>
+                      <span>Plugin Manager</span>
+                    </button>
+                    <div id="pluginNavItems"></div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -1242,6 +1267,80 @@
         </div>
       </main><!-- /browserView -->
 
+      <!-- ===== Plugin Manager view ===== -->
+      <main id="pluginsView" class="view-panel hidden flex-1 flex flex-col min-h-0 overflow-hidden">
+        <div class="fe-topbar shrink-0">
+          <button id="pluginsBackChat" class="fe-btn-back" title="Back to chat">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
+            </svg>
+            <span>Chat</span>
+          </button>
+          <div class="fe-view-title">Plugins</div>
+          <button id="pluginsInstallBtn" class="fe-action-btn" title="Install a plugin from a local directory or archive">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+            </svg>
+            <span>Install</span>
+          </button>
+          <button id="pluginsScaffoldBtn" class="fe-action-btn" title="Scaffold a new starter plugin">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m-8-8h16" />
+            </svg>
+            <span>New</span>
+          </button>
+          <button id="pluginsRefresh" class="fe-btn-back" title="Refresh plugins">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round"
+                d="M4 4v6h6M20 20v-6h-6M20 9a8 8 0 0 0-14.5-3M4 15a8 8 0 0 0 14.5 3" />
+            </svg>
+            <span>Refresh</span>
+          </button>
+        </div>
+
+        <!-- install / scaffold forms (toggled by the topbar buttons) -->
+        <div id="pluginsFormArea" class="hidden px-4 sm:px-6 pt-3 max-w-3xl mx-auto w-full shrink-0">
+          <div id="pluginsInstallForm" class="plugin-form hidden">
+            <div class="plugin-form-title">Install plugin</div>
+            <p class="plugin-form-hint">Local plugin directory or archive
+              (<code class="sc-code">.zip</code> / <code class="sc-code">.tar.gz</code> / <code class="sc-code">.tgz</code>).
+              The directory name must match the <code class="sc-code">id</code> in its
+              <code class="sc-code">plugin.json</code>; the manifest is validated before anything is copied.</p>
+            <div class="chan-field-row">
+              <input id="pluginsInstallSource" class="chan-input" placeholder="/home/me/my-plugin  or  /tmp/my-plugin.zip" autocomplete="off" />
+              <button id="pluginsInstallGo" class="fe-action-btn">Install</button>
+            </div>
+            <p id="pluginsInstallMsg" class="plugin-form-msg"></p>
+          </div>
+          <div id="pluginsScaffoldForm" class="plugin-form hidden">
+            <div class="plugin-form-title">Scaffold a starter plugin</div>
+            <p class="plugin-form-hint">Creates <code class="sc-code">plugins/&lt;id&gt;/</code> with a manifest,
+              a backend entry (Express route + settings-aware) and an optional dashboard page.</p>
+            <div class="chan-field-row">
+              <input id="pluginsScaffoldId" class="chan-input" placeholder="my-cool-plugin" autocomplete="off" />
+              <input id="pluginsScaffoldName" class="chan-input" placeholder="My Cool Plugin (display name)" autocomplete="off" />
+              <label class="wh-check shrink-0"><input type="checkbox" id="pluginsScaffoldUi" checked /><span>dashboard UI</span></label>
+              <button id="pluginsScaffoldGo" class="fe-action-btn">Create</button>
+            </div>
+            <p id="pluginsScaffoldMsg" class="plugin-form-msg"></p>
+          </div>
+        </div>
+
+        <div class="px-4 sm:px-6 py-2.5 max-w-3xl mx-auto shrink-0 w-full">
+          <p class="text-[13px] text-gray-500 dark:text-gray-400">
+            Plugins are directories under <code class="sc-code">plugins/&lt;id&gt;/</code> with a
+            <code class="sc-code">plugin.json</code> manifest. Backend entries mount routes at
+            <code class="sc-code">/api/plugins/&lt;id&gt;/…</code> and can add agent tools; dashboards
+            register under <em>Tools → Plugins</em> automatically. Every plugin runs in error isolation —
+            a broken one shows a red <em>error</em> badge and never takes p-agent down.
+          </p>
+        </div>
+
+        <div id="pluginsList" class="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 pb-6 max-w-3xl mx-auto w-full">
+          <div id="pluginsListLoading" class="fe-muted hidden">Loading plugins…</div>
+        </div>
+      </main><!-- /pluginsView -->
+
       <!-- ===== Webhook editor modal ===== -->
       <div id="webhookModal" class="modal-backdrop hidden">
         <div class="modal" role="dialog" aria-modal="true" aria-labelledby="webhookModalTitle">
@@ -1358,6 +1457,26 @@
           </form>
         </div>
       </div><!-- /webhookModal -->
+
+      <!-- ===== Plugin settings modal ===== -->
+      <div id="pluginSettingsModal" class="modal-backdrop hidden">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="pluginSettingsTitle">
+          <div class="modal-head">
+            <h3 id="pluginSettingsTitle" class="modal-title">Plugin settings</h3>
+            <button id="pluginSettingsClose" class="modal-close" title="Close">&times;</button>
+          </div>
+          <form id="pluginSettingsForm" class="modal-body">
+            <input type="hidden" id="pluginSettingsId" />
+            <p id="pluginSettingsDesc" class="plugin-form-hint"></p>
+            <div id="pluginSettingsFields"></div>
+            <p id="pluginSettingsError" class="modal-error hidden"></p>
+            <div class="modal-actions">
+              <button type="button" id="pluginSettingsCancel" class="skill-cancel">Cancel</button>
+              <button type="submit" id="pluginSettingsSubmit" class="skill-danger save">Save settings</button>
+            </div>
+          </form>
+        </div>
+      </div><!-- /pluginSettingsModal -->
 
           </div><!-- /toolViews -->
         </div><!-- /toolPane -->

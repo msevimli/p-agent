@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hello Dashboard — plugin</title>
+  <style>
+    :root { --accent: #8b5cf6; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100%;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: transparent; color: #e5e7eb;
+      padding: 1.25rem 1.5rem;
+    }
+    .wrap { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 0.9rem; }
+    h1 { margin: 0; font-size: 1.25rem; display: flex; align-items: center; gap: 0.6rem; }
+    h1 .dot { width: .55rem; height: .55rem; border-radius: 999px; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+    .card {
+      background: rgba(17, 24, 39, 0.72); border: 1px solid rgba(148, 163, 184, 0.18);
+      border-radius: 0.9rem; padding: 1rem 1.1rem;
+    }
+    .card h2 { margin: 0 0 0.7rem; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.08em; color: #9ca3af; }
+    .row { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; }
+    .meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0.5rem; }
+    .meta div { background: rgba(31, 41, 55, 0.7); border-radius: 0.6rem; padding: 0.5rem 0.7rem; }
+    .meta b { display: block; font-size: 0.68rem; color: #6b7280; text-transform: uppercase; letter-spacing: 0.06em; }
+    .meta span { font-size: 0.9rem; }
+    label { font-size: 0.8rem; color: #9ca3af; display: block; margin: 0.6rem 0 0.25rem; }
+    input, select {
+      width: 100%; background: #111827; color: #e5e7eb;
+      border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 0.55rem;
+      padding: 0.5rem 0.7rem; font-size: 0.9rem;
+    }
+    button {
+      background: var(--accent); color: white; border: none; cursor: pointer;
+      padding: 0.5rem 0.9rem; border-radius: 0.55rem; font-size: 0.85rem; font-weight: 600;
+      transition: filter 0.15s;
+    }
+    button:hover { filter: brightness(1.12); }
+    button.ghost { background: rgba(148, 163, 184, 0.15); color: #e5e7eb; }
+    .flash { font-size: 0.8rem; min-height: 1.1em; color: #34d399; }
+    .flash.err { color: #f87171; }
+    .chips { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+    .chip { font-size: 0.7rem; background: rgba(139, 92, 246, 0.15); color: #c4b5fd; border: 1px solid rgba(139, 92, 246, 0.3); padding: 0.15rem 0.55rem; border-radius: 999px; }
+    code { background: #1f2937; padding: 0.1rem 0.35rem; border-radius: 0.3rem; font-size: 0.82em; }
+    .sparkle { animation: pulse 1.6s ease-in-out infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1><span class="dot"></span><span id="title">Hello Dashboard</span></h1>
+
+    <div class="card meta">
+      <div><b>Plugin id</b><span id="mId">…</span></div>
+      <div><b>Version</b><span id="mVer">…</span></div>
+      <div><b>Author</b><span id="mAuthor">…</span></div>
+      <div><b>Status</b><span id="mStatus">…</span></div>
+    </div>
+
+    <div class="card">
+      <h2>Settings <i>(persisted per plugin)</i></h2>
+      <label for="inGreeting">Greeting text</label>
+      <input id="inGreeting" placeholder="What the plugin says" autocomplete="off" />
+      <label for="inColor">Accent color</label>
+      <select id="inColor">
+        <option value="violet">Violet</option>
+        <option value="emerald">Emerald</option>
+        <option value="amber">Amber</option>
+      </select>
+      <label class="row" style="margin-top:0.8rem"><input id="inBling" type="checkbox" style="width:auto" /> Show sparkle</label>
+      <div class="row" style="margin-top:0.9rem">
+        <button id="btnSave">Save settings</button>
+        <span class="flash" id="flash"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Plugin backend</h2>
+      <p id="infoLine" style="margin:0;font-size:0.88rem">Calling <code>GET /api/plugins/hello-dashboard/info</code>…</p>
+    </div>
+
+    <div class="card">
+      <h2>Bridge to p-agent</h2>
+      <div class="row">
+        <button id="btnAgent">✨ Trigger agent prompt</button>
+        <button id="btnFiles" class="ghost">Open File Explorer</button>
+        <button id="btnNotify" class="ghost">Toast from plugin</button>
+      </div>
+      <p style="margin:0.7rem 0 0;font-size:0.8rem;color:#9ca3af">
+        <code>triggerAgent</code> queues a visible turn in the main chat pane;
+        <code>openView</code> switches the main workspace; <code>notify</code>
+        shows a host toast. This dashboard itself is a sandboxed iframe —
+        the SDK is the only bridge.</p>
+    </div>
+  </div>
+
+  <script src="/js/plugin-sdk.js"></script>
+  <script>
+    (function () {
+      var sdk = window.PAgentPluginSDK;
+      var colors = { violet: '#8b5cf6', emerald: '#10b981', amber: '#f59e0b' };
+      var $ = function (id) { return document.getElementById(id); };
+
+      function applyColor(c) {
+        document.documentElement.style.setProperty('--accent', colors[c] || colors.violet);
+      }
+
+      sdk.getManifest().then(function (m) {
+        $('title').textContent = m.name;
+        $('mId').textContent = m.id;
+        $('mVer').textContent = m.version;
+        $('mAuthor').textContent = m.author || '—';
+        $('mStatus').textContent = m.permissions && m.permissions.length ? m.permissions.join(', ') : 'core';
+        var chips = document.querySelector('.chips');
+        if (chips) chips.remove();
+      }).catch(function (e) { $('title').textContent = 'SDK error: ' + e.message; });
+
+      sdk.getSettings().then(function (s) {
+        $('inGreeting').value = s.greeting || '';
+        $('inColor').value = s.color || 'violet';
+        $('inBling').checked = !!s.bling;
+        applyColor(s.color || 'violet');
+        if (s.bling) $('title').insertAdjacentHTML('beforeend', '<span class="sparkle"> ✨</span>');
+      }).catch(function (e) { flash('settings: ' + e.message, true); });
+
+      $('btnSave').addEventListener('click', function () {
+        sdk.saveSettings({
+          greeting: $('inGreeting').value,
+          color: $('inColor').value,
+          bling: $('inBling').checked,
+        }).then(function (merged) {
+          applyColor(merged.color);
+          flash('Saved ✓  (settings live now)');
+        }).catch(function (e) { flash(e.message, true); });
+      });
+
+      sdk.api('/api/plugins/hello-dashboard/info').then(function (info) {
+        $('infoLine').textContent = 'greeting: "' + info.greeting + '" · uptime ' + Math.round(info.uptimeMs / 1000) + 's';
+      }).catch(function (e) { $('infoLine').textContent = 'failed: ' + e.message; });
+
+      $('btnAgent').addEventListener('click', function () {
+        sdk.triggerAgent('Say hello using the hello_world tool and tell me what plugin settings are active.')
+          .then(function () { flash('Prompt queued in the chat pane →'); })
+          .catch(function (e) { flash(e.message, true); });
+      });
+      $('btnFiles').addEventListener('click', function () { sdk.openView('files'); });
+      $('btnNotify').addEventListener('click', function () { sdk.notify('👋 hello from the Hello Dashboard plugin'); });
+
+      function flash(text, isErr) {
+        var f = $('flash');
+        f.textContent = text;
+        f.className = 'flash' + (isErr ? ' err' : '');
+        clearTimeout(flash._t);
+        flash._t = setTimeout(function () { f.textContent = ''; }, 3500);
+      }
+    })();
+  </script>
+</body>
+</html>

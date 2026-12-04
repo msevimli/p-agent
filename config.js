@@ -208,6 +208,25 @@ module.exports = {
   webhookScriptTimeoutMs: Number(process.env.WEBHOOK_SCRIPT_TIMEOUT_MS || 30000),
   webhookSkillTimeoutMs: Number(process.env.WEBHOOK_SKILL_TIMEOUT_MS || 30000),
 
+  // --- plugins ---------------------------------------------------------------
+  // Modular plugin store: each installed plugin is a directory
+  // <pluginsDir>/<plugin-id>/ carrying a plugin.json manifest (id, name,
+  // version, entry backend module, ui dashboard, settingsSchema…). Enabled/
+  // disabled state + saved settings persist in <dataDir>/plugins-state.json
+  // (re-read per request, like the other state files). Discovery + lifecycle
+  // live in services/pluginManager.js.
+  pluginsDir: process.env.PLUGINS_DIR || path.join(ROOT_DIR, 'plugins'),
+  pluginsStateFile: process.env.PLUGINS_STATE_FILE || path.join(ROOT_DIR, 'data', 'plugins-state.json'),
+  // Bounded time for a plugin entry's register() to settle (sync or async).
+  // A plugin that hangs past this is marked error, never the server.
+  pluginRegisterTimeoutMs: Number(process.env.PLUGIN_REGISTER_TIMEOUT_MS || 10000),
+  // Explicit mention of a plugin tool name in a user message also makes the
+  // tool join the advertised set (like TOPIC_TOOLS growth). New plugin tools
+  // only appear after the user mentions them by name, so the llama.cpp KV
+  // prefix (which includes the tools array) stays byte-stable between boots
+  // and across plugin toggles.
+  pluginToolsAdvertisedOnMention: true,
+
   // --- Headless browser (Playwright) ---------------------------------------------
   // The page-cap is read LIVE from BROWSER_BLOCK_ASSETS/BROWSER_MAX_PAGES at
   // context creation (see services/browserManager.js) so tests can flip them.

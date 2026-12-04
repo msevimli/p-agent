@@ -446,6 +446,98 @@ The trading dashboard runs as a systemd USER unit (`trading-dashboard.service`, 
   (RAM/CPU circular gauges, 5s poll, delta-based CPU percentage). No build
   pipeline.
 
+### 4.9 Plugin Manager (`services/pluginManager.js` + `routes/plugins.js`)
+
+**Store & manifest.** Plugins are directories `plugins/<plugin-id>/` containing
+`plugin.json` (id/name/version/description/author/icon, optional `entry` backend
+module, optional `ui` dashboard, optional `permissions` labels and
+`settingsSchema`). The manager validates manifests strictly (id ↔ directory
+name equality, required fields, entry/ui paths confined to the plugin dir,
+known permission names, schema shapes, `install`/`scaffold` reserved ids) —
+every failure surfaces as `status: 'error'` with the message in the manager UI,
+and discovery itself never throws.
+
+**Isolation contract.** The backend entry is loaded through a strict boundary:
+synchronous throws, async rejections, and a `register()` that never settles
+(bounded by `PLUGIN_REGISTER_TIMEOUT_MS`, default 10 s, via `Promise.race`)
+all become plugin-level `error` statuses; other plugins and the server keep
+running. Reload re-requires the module (require-cache delete) and calls
+`onDisable()` first (best-effort, isolated). Distinguish three error surfaces:
+manifest error (static), load error (entry threw/timed out/resolved to a
+non-router), and runtime errors (inside the plugin's own request handlers —
+isolated by Express).
+
+**Route mounting — swappable dispatchers.** Server.js mounts the manager router
+(`/api/plugins`) and an **assets router** (`/plugin-assets/<id>/<file>`,
+sandboxed: `..`/absolute escapes and non-allow-listed extensions rejected).
+Per plugin id, a single dispatcher middleware is mounted once on the live app
+(`/api/plugins/<id>`); it forwards each request to the CURRENT runtime router,
+or 404s with JSON when the plugin is disabled/errored. Enable/disable/reload
+only swap the router object — Express paths are never re-registered, so
+repeated reloads cannot shadow routes or leak middleware. New plugins installed
+at runtime mount their dispatcher on the live app immediately
+(`mountRuntime(null, id)` — the app reference is captured at boot via
+`mountAllRuntimes(app)`).
+
+**Agent tools.** `entry.tools` (`{name, description, parameters, execute(args, ctx)}`)
+are appended to the shared `tools/` registry array on load and removed on
+unload; execute is wrapped with the plugin ctx, so plugin tools get
+`(args, ctx)` while the loop's contract stays `execute(args)`. Name collisions
+are validated two-phase (no partial registration). The advertised tools array
+(`selectTools`) only grows when the tool name is explicitly mentioned — plugin
+tools never change the llama.cpp KV prefix unless used.
+
+**Settings.** `settingsSchema` declares typed keys (`text|number|boolean|select`
+with options); `PUT /api/plugins/:id/settings` coerces (`"42"` → 42, `"false"`
+→ false), rejects unknown keys and out-of-option values, and persists to
+`data/plugins-state.json` (re-read per call, hot — the same contract as the
+other state files). `ctx.settings()` re-merges defaults over saved values on
+every call, so dashboard saves are visible to backend routes immediately.
+
+**Frontend.** The sidebar renders a nested collapsible **Tools → Plugins** menu
+(own persistence key `pagent.pluginNavCollapsed`, badge = enabled dashboards
+count). Each enabled plugin with `ui` gets a sub-menu item; open it → a
+`plugin:<id>` view panel is created at runtime and registered into PANELS /
+SUBTITLES / NAV_BTNS / SPLIT_TOOLS, so single-pane AND split-window routing
+(including the quick-switcher and persisted split state) handle it with zero
+special-casing. Panels are pre-registered at boot (after `/api/plugins` loads)
+so a persisted split pane pointing at a plugin resolves cleanly. The dashboard
+document loads inside a sandboxed same-origin iframe from
+`/plugin-assets/<id>/…` (iframe src stays unset until first open).
+
+**SDK bridge.** `public/js/plugin-sdk.js` runs inside the plugin document and
+exposes `window.PAgentPluginSDK`; calls travel as `postMessage`
+(`{__pagent, pluginId, type, id, payload}`) to the host, which validates the
+sender (frame map + origin), performs the work (settings fetch/PUT, proxied
+`api()` fetch, `triggerAgent` → compose + send in the main chat, `notify` →
+toast, `openView`), and replies to the KNOWN iframe window — never to
+`event.source`, because jsdom leaves `source` null (the harness depends on it)
+and the frame map is authoritative anyway. The pluginId is derived from the
+document pathname (`/plugin-assets/<id>/…`), with `window.PAGENT_PLUGIN_ID`
+as fallback.
+
+**Install / scaffold / uninstall.** `install {source}` copies a local dir or
+extracts a zip/tar.gz/tgz archive into a staging dir, locates the plugin root
+(one wrapper folder deep, for archive conventions), validates the manifest
+BEFORE anything lands in the store, then copies under `plugins/<id>` — the
+manifest id must equal the destination name, and existing ids are rejected.
+Scaffold generates a complete starter (manifest + entry + optional dashboard).
+Install/scaffold auto-enable (which loads the entry — note `setEnabled(true)`
+must NOT no-op for a default-enabled plugin that was never loaded; the
+"unchanged" shortcut requires a loaded runtime). Uninstall unloads, removes the
+directory and forgets state; `builtin: true` plugins (the bundled
+hello-dashboard) are protected.
+
+**Tests.** `workspaces/scripts/plugin-tests.js` (58 hermetic checks, scratch
+`PLUGINS_DIR`/`PLUGINS_STATE_FILE`, real Express + HTTP: discovery/validation,
+isolation incl. async + hang-timeout, tool join/leave, route mounting + reload
+swap, settings coercion/rejection, restart persistence, install incl.
+tar.gz, scaffold, uninstall + builtin guard, asset sandbox) and
+`workspaces/scripts/ui-plugins-check.cjs` (32 jsdom checks, real app.js + SDK
+eval'ed in the iframe window: menu/badge/collapse persistence, manager cards,
+enable → dynamic sub-menu, dashboard iframe src, split mode + switcher, the
+full SDK bridge, settings modal).
+
 ## 5. Data Flow
 
 1. **User input:** the browser sends `POST /api/chat` (SSE); the Telegram bot

@@ -319,6 +319,105 @@ System).
   fills the main area exactly as before, and closing the split never
   discards tool state (each panel keeps its own data and scroll).
 
+## Plugin Manager (Tools → Plugins)
+
+p-agent is modular: plugins are directories under `plugins/<plugin-id>/` carrying a
+`plugin.json` manifest. Each plugin can contribute an optional backend entry
+(Express routes + agent tools) and/or a dashboard UI that registers itself under
+**Tools → Plugins** in the sidebar. The Plugin Manager view lists every installed
+plugin with its live status (`enabled` / `disabled` / `error`), permissions and
+settings, and controls enable/disable/reload/configure/install/scaffold/uninstall.
+
+**Manifest** (`plugins/<plugin-id>/plugin.json`):
+
+```json
+{
+  "id": "hello-dashboard",          // must match the directory name ([a-z0-9._-])
+  "name": "Hello Dashboard",        // display name (required)
+  "version": "1.0.0",               // required, semver-ish
+  "description": "…",               // optional
+  "author": "…",                    // optional
+  "icon": "👋",                     // optional: emoji, URL or asset path
+  "entry": "index.js",              // optional backend module
+  "ui": {                           // optional dashboard
+    "entry": "index.html",          // relative file (default index.html)
+    "navLabel": "Hello Dashboard",  // sidebar sub-menu label
+    "defaultRoute": "/"             // optional initial URL fragment
+  },
+  "permissions": ["chat"],          // optional: free-form labels shown as chips
+  "settingsSchema": [               // optional: persisted per-plugin settings
+    { "key": "greeting", "label": "Greeting text", "type": "text", "default": "hi" },
+    { "key": "bling", "label": "Show sparkle", "type": "boolean", "default": true },
+    { "key": "color", "label": "Accent", "type": "select", "default": "violet",
+      "options": [{ "value": "violet", "label": "Violet" }] }
+  ]
+}
+```
+
+Setting types: `text | number | boolean | select`. Type `number` coerces numeric
+strings; unknown keys and out-of-option values are rejected with a 400.
+
+**Backend entry** (`entry` module) — `module.exports` may be a function or
+`{ register(ctx), onDisable(), tools }`; `register(ctx)` may return an Express
+Router (sync or Promise), which is mounted under `/api/plugins/<id>/…`:
+
+- `ctx.id` / `ctx.manifest` — plugin identity + manifest
+- `ctx.app` / `ctx.config` — the Express app and config
+- `ctx.createRouter()` — fresh Express Router to return
+- `ctx.settings()` / `ctx.setSetting(k, v)` — merged saved settings (live)
+- `ctx.log(msg)` — prefixed console logging
+- `ctx.agent.runAgentSession(opts)` — trigger an agent turn server-side
+- `tools: [{ name, description, parameters, execute(args, ctx) }]` — agent
+  callables joined into the shared tool registry on load, removed on unload
+
+**Dashboards** — a plugin with `ui` renders inside the main workspace (and in
+Split Window mode) as a sandboxed iframe served from
+`/plugin-assets/<plugin-id>/…`. Pages talk to p-agent through the SDK:
+
+```html
+<script src="/js/plugin-sdk.js"></script>
+<script>
+  const sdk = window.PAgentPluginSDK;            // pluginId auto-derived
+  const settings = await sdk.getSettings();       // saved config
+  await sdk.saveSettings({ greeting: 'yo' });     // validate + persist
+  const m = await sdk.getManifest();              // the plugin.json
+  const { data } = await sdk.api('/api/models');  // proxied host fetch
+  await sdk.triggerAgent('Check my models');      // visible turn in Chat
+  sdk.notify('Saved ✓');                          // host toast
+  await sdk.openView('files');                    // switch main workspace
+</script>
+```
+
+**Error isolation** — a plugin that throws (sync or async), hangs in `register()`
+(bounded by `PLUGIN_REGISTER_TIMEOUT_MS`, default 10 s), or ships an invalid
+manifest is marked `error` with the message shown in the manager UI. It never
+takes p-agent down and never blocks other plugins.
+
+**Persistence** — enabled/disabled state + settings live in `data/plugins-state.json`
+(re-read per request, hot). Newly installed/scaffolded plugins start enabled;
+built-in plugins (manifest `"builtin": true`) cannot be uninstalled.
+
+**Install / scaffold** — `POST /api/plugins/install {source}` accepts a local
+plugin directory or a `.zip` / `.tar.gz` / `.tgz` archive (the manifest is
+validated before anything is copied; a one-level wrapper folder in archives is
+resolved). `POST /api/plugins/scaffold {id, name, withUi}` creates a complete
+starter plugin under `plugins/<id>/`. The bundled reference plugin is
+`plugins/hello-dashboard/` — read it as a working example of all of the above.
+
+**API** — `GET /api/plugins` · `GET /api/plugins/:id` ·
+`POST /api/plugins/:id/enable|disable|reload` · `GET|PUT /api/plugins/:id/settings` ·
+`POST /api/plugins/install|scaffold` · `DELETE /api/plugins/:id` ·
+`GET /plugin-assets/<id>/<file>` (sandboxed static files, allow-listed types).
+
+**Tests** — `node workspaces/scripts/plugin-tests.js` (58 backend checks:
+discovery, manifest validation, enable/disable persistence across restarts,
+error isolation incl. async/timeout, tool registry join/leave, route mounting +
+hot reload, install/scaffold/uninstall, asset sandboxing). UI:
+`NODE_PATH=~/.hermes/hermes-agent/node_modules node workspaces/scripts/ui-plugins-check.cjs`
+(32 jsdom checks: Tools → Plugins menu, cards, dynamic sub-menu, dashboards,
+split window, the real SDK bridge, settings modal). Both suites are hermetic —
+they redirect `PLUGINS_DIR` / `PLUGINS_STATE_FILE` to scratch dirs.
+
 ## Daemon lifecycle management (`pagent.sh`)
 
 The root-level `pagent.sh` is the unified management script — instead of
@@ -569,8 +668,12 @@ p-agent/
 │   ├── embedder.js        #   memory embeddings (xenova/ollama/hash chain)
 │   ├── vectorMemory.js    #   global memory store (node:sqlite + cosine top-k)
 │   ├── workspaceMemory.js #   workspace MEMORY.md store (capped)
-│   └── memoryContext.js   #   per-turn memory tail builder (cache-safe)
+│   ├── memoryContext.js   #   per-turn memory tail builder (cache-safe)
+│   └── pluginManager.js   #   plugin discovery/validation, lifecycle, isolation,
+│                           #   swappable route dispatchers, tool registry join
 ├── tools/                 # 18 agent tools (uniform {name,desc,parameters,execute})
+├── plugins/               # plugin store — <plugin-id>/plugin.json + entry + ui
+│   └── hello-dashboard/   #   bundled reference plugin (built-in, can't uninstall)
 ├── public/                # vanilla-JS dashboard (no build step)
 ├── data/                  # gitignored runtime state (JSON files + library blobs)
 └── workspaces/            # agent workspace — scripts/ (test harnesses + user
@@ -606,6 +709,10 @@ p-agent/
 | GET/PUT/DELETE | `/api/memory/workspace` | Workspace `MEMORY.md` (editor + clear) |
 | GET | `/api/queue` | Queue stats |
 | GET | `/api/system/metrics` | Host RAM + CPU usage (os module) |
+| GET/POST | `/api/plugins[/:id]` + `POST /:id/enable|disable|reload` | Plugin Manager: list / lifecycle |
+| GET/PUT | `/api/plugins/:id/settings` | Per-plugin settings (schema-validated) |
+| POST/DELETE | `/api/plugins/install|scaffold` · `DELETE /:id` | Install (dir/archive) / scaffold / uninstall |
+| GET | `/plugin-assets/<id>/<file>` | Plugin dashboard static files (sandboxed) |
 
 ## Key environment variables
 
@@ -615,6 +722,9 @@ p-agent/
 `QUEUE_RETRIES`, `PLIFE_WORK_ROOT` (sandbox),
 `WORKSPACE_DIR` (agent workspace — defaults to `<PLIFE_WORK_ROOT>/workspaces/`),
 `LIBRARY_MAX_UPLOAD_MB`,
+`PLUGINS_DIR` (plugin store — defaults to `<ROOT>/plugins`),
+`PLUGINS_STATE_FILE` (default `data/plugins-state.json`),
+`PLUGIN_REGISTER_TIMEOUT_MS` (default 10000 — bound for a plugin's `register()`),
 `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ADMIN_CHAT_ID`, `PAGENT_BASE_URL` (CLI),
 `PLIFE_DOTENV_FILE` (alternate .env path). See `.env-example` for the full list.
 

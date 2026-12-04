@@ -1978,3 +1978,117 @@ html:not(.dark) .br-input:focus { border-color: #3b82f6; }
 html:not(.dark) .br-text { background: #f9fafb; color: #374151; border-color: #e5e7eb; }
 html.dark .br-input { background: rgb(31 41 55 / 0.7); color: #f3f4f6; border-color: rgb(255 255 255 / 0.12); }
 html.dark .br-check { color: #9ca3af; }
+
+/* ==================================================================
+   PLUGIN MANAGER — sidebar sub-nav, cards, dashboards, settings
+   ================================================================== */
+/* Tools -> Plugins nested accordion (reuses .section-header/.section-body
+   grid-rows pattern; indented one level under the tool items). */
+.plugin-nav { margin: 0.15rem 0 0.1rem; }
+.plugin-nav-header { font-size: 0.66rem; padding: 0.35rem 0.75rem 0.35rem 1.35rem; }
+.plugin-nav-badge {
+  margin-left: auto; font-size: 0.65rem; font-weight: 700; line-height: 1;
+  padding: 0.2rem 0.45rem; border-radius: 999px;
+  background: rgba(139, 92, 246, 0.18); color: #a78bfa;
+  border: 1px solid rgba(139, 92, 246, 0.35);
+}
+.plugin-nav-body {
+  display: grid; grid-template-rows: 0fr;
+  transition: grid-template-rows 0.28s ease;
+}
+.plugin-nav-body.open { grid-template-rows: 1fr; }
+.plugin-nav-body > .section-body-inner { overflow: hidden; min-height: 0; padding-left: 0.7rem; }
+.plugin-dash-btn .plugin-nav-icon {
+  width: 1.1rem; height: 1.1rem; flex-shrink: 0; display: inline-flex;
+  align-items: center; justify-content: center; font-size: 0.85rem; line-height: 1;
+}
+.plugin-nav-icon img { width: 100%; height: 100%; object-fit: contain; border-radius: 0.2rem; }
+
+/* Dashboard view: the iframe fills the whole pane. */
+.plugin-dash-wrap { position: relative; }
+.plugin-frame {
+  position: absolute; inset: 0; width: 100%; height: 100%; border: none;
+  background: transparent;
+}
+
+/* Manager cards */
+.plugin-card {
+  background: #ffffff; border: 1px solid #e5e7eb; border-radius: 0.85rem;
+  padding: 0.9rem 1rem; margin-bottom: 0.75rem;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+html.dark .plugin-card { background: rgba(17, 24, 39, 0.75); border-color: rgba(255, 255, 255, 0.09); }
+.plugin-card.is-error { border-color: rgba(220, 38, 38, 0.45); }
+.plugin-card-head { display: flex; align-items: center; gap: 0.7rem; }
+.plugin-card-icon {
+  width: 2rem; height: 2rem; flex-shrink: 0; border-radius: 0.55rem;
+  display: flex; align-items: center; justify-content: center; font-size: 1.15rem;
+  background: rgba(139, 92, 246, 0.1); border: 1px solid rgba(139, 92, 246, 0.25);
+}
+.plugin-card-icon img { width: 100%; height: 100%; object-fit: contain; border-radius: 0.45rem; }
+.plugin-card-title-row { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; flex: 1; }
+.plugin-card-name { font-weight: 700; font-size: 0.95rem; color: #111827; }
+html.dark .plugin-card-name { color: #f3f4f6; }
+.plugin-card-ver { font-size: 0.72rem; color: #9ca3af; }
+.plugin-card-builtin {
+  font-size: 0.62rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em;
+  color: #a78bfa; background: rgba(139, 92, 246, 0.12); border: 1px solid rgba(139, 92, 246, 0.3);
+  padding: 0.12rem 0.4rem; border-radius: 999px;
+}
+.plugin-status { font-size: 0.72rem; font-weight: 700; white-space: nowrap; flex-shrink: 0; }
+.plugin-status.ok { color: #10b981; }
+.plugin-status.off { color: #6b7280; }
+.plugin-status.err { color: #ef4444; }
+.plugin-card-desc { margin: 0.55rem 0 0.15rem; font-size: 0.82rem; color: #4b5563; line-height: 1.45; }
+html.dark .plugin-card-desc { color: #9ca3af; }
+.plugin-card-author { margin: 0 0 0.35rem; font-size: 0.72rem; color: #9ca3af; }
+.plugin-card-error {
+  margin: 0.45rem 0 0; padding: 0.45rem 0.6rem; font-size: 0.75rem;
+  color: #fca5a5; background: rgba(220, 38, 38, 0.1);
+  border: 1px solid rgba(220, 38, 38, 0.3); border-radius: 0.5rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  word-break: break-word;
+}
+.plugin-chips { display: flex; gap: 0.35rem; flex-wrap: wrap; margin: 0.35rem 0 0.1rem; }
+.plugin-chip {
+  font-size: 0.66rem; font-weight: 600; color: #60a5fa;
+  background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.28);
+  padding: 0.12rem 0.45rem; border-radius: 999px;
+}
+.plugin-actions { display: flex; gap: 0.45rem; flex-wrap: wrap; margin-top: 0.7rem; }
+.plugin-actions .fe-action-btn { font-size: 0.74rem; padding: 0.32rem 0.65rem; }
+.plugin-actions .destructive {
+  background: transparent; color: #ef4444;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+}
+.plugin-actions .destructive:hover { background: rgba(239, 68, 68, 0.12); }
+.plugin-actions .fe-action-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* Install / scaffold forms */
+.plugin-form {
+  background: rgba(139, 92, 246, 0.06); border: 1px dashed rgba(139, 92, 246, 0.35);
+  border-radius: 0.7rem; padding: 0.8rem 0.95rem; margin-bottom: 0.75rem;
+}
+.plugin-form-title { font-weight: 700; font-size: 0.85rem; color: #111827; }
+html.dark .plugin-form-title { color: #f3f4f6; }
+.plugin-form-hint { margin: 0.3rem 0 0.55rem; font-size: 0.76rem; color: #6b7280; line-height: 1.5; }
+html.dark .plugin-form-hint { color: #9ca3af; }
+.plugin-form-msg { margin: 0.5rem 0 0; font-size: 0.78rem; min-height: 1em; }
+.plugin-form-msg.ok { color: #10b981; }
+.plugin-form-msg.err { color: #ef4444; }
+#pluginsScaffoldName { flex: 2; }
+
+/* Settings modal fields */
+.plugin-settings-field { margin-bottom: 0.85rem; }
+
+/* Host toast (SDK notify + manager feedback) */
+.plugin-toast {
+  position: fixed; bottom: 1.25rem; left: 50%; transform: translate(-50%, 0.75rem);
+  background: #111827; color: #f3f4f6; border: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 0.6rem 1rem; border-radius: 0.7rem; font-size: 0.82rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); z-index: 90;
+  opacity: 0; pointer-events: none; transition: opacity 0.22s ease, transform 0.22s ease;
+  max-width: min(90vw, 26rem); word-break: break-word;
+}
+.plugin-toast.show { opacity: 1; transform: translate(-50%, 0); }
+.plugin-toast.err { border-color: rgba(239, 68, 68, 0.5); color: #fca5a5; }

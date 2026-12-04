@@ -323,6 +323,33 @@
   const browserStatus = $('#browserStatus');
   const browserText = $('#browserText');
   const browserLog = $('#browserLog');
+  const pluginsViewEl = $('#pluginsView');
+  const pluginsBtn = $('#pluginsBtn');
+  const pluginsBackChat = $('#pluginsBackChat');
+  const pluginsInstallBtn = $('#pluginsInstallBtn');
+  const pluginsScaffoldBtn = $('#pluginsScaffoldBtn');
+  const pluginsRefresh = $('#pluginsRefresh');
+  const pluginsFormArea = $('#pluginsFormArea');
+  const pluginsInstallForm = $('#pluginsInstallForm');
+  const pluginsInstallSource = $('#pluginsInstallSource');
+  const pluginsInstallGo = $('#pluginsInstallGo');
+  const pluginsInstallMsg = $('#pluginsInstallMsg');
+  const pluginsScaffoldForm = $('#pluginsScaffoldForm');
+  const pluginsScaffoldId = $('#pluginsScaffoldId');
+  const pluginsScaffoldName = $('#pluginsScaffoldName');
+  const pluginsScaffoldUi = $('#pluginsScaffoldUi');
+  const pluginsScaffoldGo = $('#pluginsScaffoldGo');
+  const pluginsScaffoldMsg = $('#pluginsScaffoldMsg');
+  const pluginsListEl = $('#pluginsList');
+  const pluginNavItemsEl = $('#pluginNavItems');
+  const pluginNavBadgeEl = $('#pluginNavBadge');
+  const pluginSettingsModalEl = $('#pluginSettingsModal');
+  const pluginSettingsTitleEl = $('#pluginSettingsTitle');
+  const pluginSettingsDescEl = $('#pluginSettingsDesc');
+  const pluginSettingsFieldsEl = $('#pluginSettingsFields');
+  const pluginSettingsIdEl = $('#pluginSettingsId');
+  const pluginSettingsErrorEl = $('#pluginSettingsError');
+  const pluginSettingsFormEl = $('#pluginSettingsForm');
   const whUrl = $('#whUrl');
   const whEvtCompleted = $('#whEvtCompleted');
   const whEvtError = $('#whEvtError');
@@ -389,6 +416,11 @@
       state.toolsCollapsed = !open;
       try { localStorage.setItem('pagent.toolsCollapsed', state.toolsCollapsed ? '1' : '0'); } catch {}
     }
+    // Sidebar Plugins sub-nav: same persistence contract, own key.
+    if (h.dataset.section === 'plugin-nav') {
+      state.pluginNavCollapsed = !open;
+      try { localStorage.setItem('pagent.pluginNavCollapsed', state.pluginNavCollapsed ? '1' : '0'); } catch {}
+    }
   });
 
   // ------------------------------------------------------------- view switching
@@ -404,6 +436,7 @@
     webhooks: webhooksViewEl,
     browser: browserViewEl,
     system: systemViewEl,
+    plugins: pluginsViewEl,
   };
   const SUBTITLES = {
     chat: 'Local AI Agent',
@@ -417,6 +450,7 @@
     webhooks: 'Webhooks',
     browser: 'Browser',
     system: 'System',
+    plugins: 'Plugin Manager',
   };
   const NAV_BTNS = {
     chat: null,
@@ -430,6 +464,7 @@
     webhooks: webhooksBtn,
     browser: browserBtn,
     system: systemBtn,
+    plugins: pluginsBtn,
   };
 
   function showView(name) {
@@ -458,7 +493,7 @@
   // tool views keep their own state, so opening/working on a tool never
   // touches the chat conversation (and vice versa). The tool views are
   // the SAME panels as single-pane mode — nothing is duplicated.
-  const SPLIT_TOOLS = ['files', 'skills', 'memory', 'models', 'library', 'automations', 'channels', 'webhooks', 'browser', 'system'];
+  const SPLIT_TOOLS = ['files', 'skills', 'memory', 'models', 'library', 'automations', 'channels', 'webhooks', 'browser', 'system', 'plugins'];
   const SPLIT_MIN_CHAT = 300; // px — never drag the chat pane narrower
   const SPLIT_MIN_TOOL = 300; // px — tool pane min-width (styles.css)
   const SPLIT_DIVIDER_W = 8;  // px — #splitDivider width (styles.css)
@@ -478,6 +513,8 @@
     else if (name === 'webhooks') loadWebhooks();
     else if (name === 'browser') loadBrowser();
     else if (name === 'system') loadSystemPrompt();
+    else if (name === 'plugins') loadPlugins();
+    else if (name.startsWith('plugin:')) loadPluginDashboard(name.slice('plugin:'.length));
   }
 
   // Restore the last dragged chat width (clamped to the viewport) or fall
@@ -525,7 +562,12 @@
     if (state.split) return;
     state.preSplitView = state.view; // restore this view when the split closes
     state.split = true;
-    if (!isToolView(state.splitTool)) state.splitTool = 'files';
+    // Adopt the tool that is currently open in the main workspace (e.g. a
+    // plugin dashboard) so entering split from a tool keeps showing it in
+    // the right pane; only fall back to 'files' when chat is the view.
+    if (!isToolView(state.splitTool)) {
+      state.splitTool = isToolView(state.view) ? state.view : 'files';
+    }
     try { localStorage.setItem('pagent.splitOpen', '1'); } catch {}
     updateSplitUI();
     closePopovers();
@@ -5199,6 +5241,628 @@
     if (e.target === webhookModal) closeWhModal();
   });
 
+  // ==================================================================
+  // PLUGINS — Plugin Manager UI + dynamic dashboards + SDK bridge
+  // ==================================================================
+  state.plugins = []; // current /api/plugins payload
+  const pluginFrames = new Map();   // pluginId -> iframe element (dashboard)
+  const pluginManifests = {};       // pluginId -> manifest cache
+  const toolViewsEl = $('#toolViews');
+  let pluginToastTimer = null;
+
+  // Boot-time collapse state for the nested Plugins sub-nav (own key, same
+  // contract as pagent.toolsCollapsed; '0'/'1' win, garbage falls back).
+  state.pluginNavCollapsed = (() => {
+    try { return localStorage.getItem('pagent.pluginNavCollapsed') === '1'; } catch { return false; }
+  })();
+
+  function pluginToast(message, kind) {
+    let el = document.getElementById('pluginToast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'pluginToast';
+      el.className = 'plugin-toast';
+      document.body.appendChild(el);
+    }
+    el.textContent = message;
+    el.className = 'plugin-toast show' + (kind === 'error' ? ' err' : '');
+    clearTimeout(pluginToastTimer);
+    pluginToastTimer = setTimeout(() => el.classList.remove('show'), 4200);
+  }
+
+  async function loadPlugins() {
+    const r = await fetch('/api/plugins').then((x) => x.json());
+    if (!r || !r.ok || !Array.isArray(r.plugins)) throw new Error('bad /api/plugins response');
+    state.plugins = r.plugins;
+    for (const p of r.plugins) pluginManifests[p.id] = p.manifest;
+    renderPluginNav();
+    renderPluginCards();
+  }
+
+  // ------------------------------------------------------------------
+  // Sidebar: Tools -> Plugins (collapsible parent + dynamic sub-items)
+  // ------------------------------------------------------------------
+  function renderPluginNav() {
+    pluginNavItemsEl.innerHTML = '';
+    const dashboards = (state.plugins || []).filter(
+      (p) => p.status !== 'error' && p.enabled && p.manifest && p.manifest.ui
+    );
+    pluginNavBadgeEl.textContent = String(dashboards.length);
+    pluginNavBadgeEl.classList.toggle('hidden', dashboards.length === 0);
+    const header = document.querySelector('[data-section="plugin-nav"]');
+    const body = header && header.nextElementSibling;
+    if (header && body) {
+      const open = !state.pluginNavCollapsed;
+      header.classList.toggle('open', open);
+      body.classList.toggle('open', open);
+    }
+    for (const p of dashboards) {
+      const m = p.manifest;
+      const label = (m.ui && m.ui.navLabel) || m.name;
+      const btn = document.createElement('button');
+      btn.className = 'sidebar-tool-item plugin-dash-btn';
+      btn.dataset.pluginView = 'plugin:' + p.id;
+      btn.title = 'Open the ' + label + ' dashboard';
+      const icon = document.createElement('span');
+      icon.className = 'plugin-nav-icon';
+      if (typeof m.icon === 'string' && /^(https?:|\/)/.test(m.icon)) {
+        const img = document.createElement('img');
+        img.src = m.icon;
+        img.alt = '';
+        icon.appendChild(img);
+      } else {
+        icon.textContent = (typeof m.icon === 'string' && m.icon) || '🧩';
+      }
+      const name = document.createElement('span');
+      name.className = 'truncate';
+      name.textContent = label;
+      btn.appendChild(icon);
+      btn.appendChild(name);
+      btn.addEventListener('click', () => {
+        ensurePluginView(p.id, m);
+        showView('plugin:' + p.id);
+        closeSidebar();
+      });
+      pluginNavItemsEl.appendChild(btn);
+      // Pre-register the panel + iframe (src stays unset — the dashboard
+      // only loads when actually opened), so showView / a persisted split
+      // pane can resolve this view at any time. Runs AFTER the button is in
+      // the DOM so NAV_BTNS picks up the highlight target.
+      ensurePluginView(p.id);
+    }
+    buildSplitSwitcherOptions();
+  }
+
+  // The split-pane quick switcher lists every tool view; plugin dashboards
+  // join it so the pane can switch to a plugin without touching the chat.
+  function buildSplitSwitcherOptions() {
+    const sel = document.getElementById('splitToolSwitcher');
+    if (!sel) return;
+    const prev = sel.value;
+    sel.innerHTML = '';
+    for (const t of SPLIT_TOOLS) {
+      if (t.startsWith('plugin:')) continue; // plugin entries added below
+      const o = document.createElement('option');
+      o.value = t;
+      o.textContent = SUBTITLES[t] || t;
+      sel.appendChild(o);
+    }
+    for (const p of state.plugins || []) {
+      if (p.status === 'error' || !p.enabled || !p.manifest || !p.manifest.ui) continue;
+      const o = document.createElement('option');
+      o.value = 'plugin:' + p.id;
+      o.textContent = '🧩 ' + ((p.manifest.ui && p.manifest.ui.navLabel) || p.manifest.name);
+      sel.appendChild(o);
+    }
+    if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  }
+
+  // ------------------------------------------------------------------
+  // Dynamic dashboard views (registered into PANELS/SUBTITLES/NAV_BTNS/
+  // SPLIT_TOOLS so single-pane AND split-pane routing work unchanged)
+  // ------------------------------------------------------------------
+  function repr(s) { return String(s == null ? '' : s); }
+
+  function ensurePluginView(id) {
+    const name = 'plugin:' + id;
+    if (PANELS[name]) {
+      // Panel already registered — still refresh the nav-button mapping:
+      // renderPluginNav() rebuilds buttons on every load, so a stale
+      // reference would point at a detached node.
+      NAV_BTNS[name] = document.querySelector('[data-plugin-view="' + name + '"]') || NAV_BTNS[name];
+      return name;
+    }
+    const m = pluginManifests[id] || {};
+    const label = (m.ui && m.ui.navLabel) || m.name || id;
+    const el = document.createElement('main');
+    el.id = 'pluginView-' + id;
+    el.className = 'view-panel hidden flex-1 flex flex-col min-h-0 overflow-hidden';
+    el.innerHTML =
+      '<div class="fe-topbar shrink-0">' +
+      '<button class="fe-btn-back plugin-dash-back" title="Back to chat">' +
+      '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">' +
+      '<path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" /></svg><span>Chat</span></button>' +
+      '<div class="fe-view-title"></div>' +
+      '<button class="fe-btn-back plugin-dash-refresh" title="Reload this dashboard">' +
+      '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">' +
+      '<path stroke-linecap="round" stroke-linejoin="round" d="M4 4v6h6M20 20v-6h-6M20 9a8 8 0 0 0-14.5-3M4 15a8 8 0 0 0 14.5 3" />' +
+      '</svg><span>Reload</span></button></div>' +
+      '<div class="plugin-dash-wrap flex-1 min-h-0 overflow-hidden">' +
+      '<iframe class="plugin-frame" title="' + repr(label) + ' dashboard" ' +
+      'allow="clipboard-write; clipboard-read"></iframe></div>';
+    toolViewsEl.appendChild(el);
+    el.querySelector('.fe-view-title').textContent = label;
+    PANELS[name] = el;
+    SUBTITLES[name] = label;
+    NAV_BTNS[name] = document.querySelector('[data-plugin-view="' + name + '"]');
+    if (!SPLIT_TOOLS.includes(name)) SPLIT_TOOLS.push(name);
+    el.querySelector('.plugin-dash-back').addEventListener('click', () => showView('chat'));
+    el.querySelector('.plugin-dash-refresh').addEventListener('click', () => {
+      const frame = pluginFrames.get(id);
+      if (frame && frame.src) frame.src = frame.src; // same-src assignment reloads
+    });
+    const frame = el.querySelector('iframe.plugin-frame');
+    pluginFrames.set(id, frame);
+    // Safety net: plugins whose page forgot <script src="/js/plugin-sdk.js">
+    // still get the SDK (best-effort; the demo plugin references it itself).
+    frame.addEventListener('load', () => {
+      try {
+        const w = frame.contentWindow;
+        if (!w || w.PAgentPluginSDK) return;
+        const s = w.document.createElement('script');
+        s.src = '/js/plugin-sdk.js';
+        w.document.head.appendChild(s);
+      } catch { /* not injectable (cross-origin/not ready) — plugin must self-reference */ }
+    });
+    return name;
+  }
+
+  function loadPluginDashboard(id) {
+    const p = (state.plugins || []).find((x) => x.id === id);
+    const m = (p && p.manifest) || pluginManifests[id];
+    if (!m || !m.ui) return; // no dashboard — manager view explains why
+    ensurePluginView(id);
+    const frame = pluginFrames.get(id);
+    if (frame && !frame.getAttribute('src')) {
+      const entry = m.ui.entry || 'index.html';
+      let src = '/plugin-assets/' + encodeURIComponent(id) + '/' + entry;
+      if (m.ui.defaultRoute && m.ui.defaultRoute !== '/') {
+        src += '#' + repr(m.ui.defaultRoute).replace(/^#/, '');
+      }
+      frame.setAttribute('src', src);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // SDK bridge: window.PAgentPluginSDK requests in plugin iframes are
+  // answered here. The SDK always stamps its pluginId; the host replies to
+  // the known iframe window (works in browsers AND jsdom harnesses).
+  // ------------------------------------------------------------------
+  window.addEventListener('message', async (ev) => {
+    const d = ev && ev.data;
+    if (!d || !d.__pagent || !d.type || !d.pluginId) return;
+    const frame = pluginFrames.get(d.pluginId);
+    if (!frame) return;
+    // Sender check: ignore spoofed messages from other windows (jsdom
+    // leaves ev.source null, so a null source is tolerated).
+    if (ev.source && ev.source !== frame.contentWindow) return;
+    if (ev.origin && window.location.origin && ev.origin !== window.location.origin) return;
+    const reply = (result, error) => {
+      try {
+        frame.contentWindow.postMessage({ __pagent: true, id: d.id, result: result || null, error: error || null }, '*');
+      } catch { /* frame gone */ }
+    };
+    try {
+      const payload = d.payload || {};
+      switch (d.type) {
+        case 'getManifest': {
+          const m = pluginManifests[d.pluginId] || null;
+          if (!m) return reply(null, 'plugin manifest not found');
+          return reply(m);
+        }
+        case 'getSettings': {
+          const r = await fetch('/api/plugins/' + encodeURIComponent(d.pluginId) + '/settings').then((x) => x.json());
+          if (!r || !r.ok) return reply(null, (r && r.error) || 'settings request failed');
+          return reply(r.settings || {});
+        }
+        case 'saveSettings': {
+          const r = await fetch('/api/plugins/' + encodeURIComponent(d.pluginId) + '/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload || {}),
+          }).then((x) => x.json());
+          if (!r || !r.ok) return reply(null, (r && r.error) || 'save failed');
+          return reply(r.settings || {});
+        }
+        case 'api': {
+          const reqPath = repr(payload.path || '');
+          const opts = payload.opts || {};
+          const headers = Object.assign({}, opts.headers || {});
+          if (opts.body && typeof opts.body === 'object' && !(opts.body instanceof FormData) && !headers['Content-Type']) {
+            headers['Content-Type'] = 'application/json';
+          }
+          const res = await fetch(reqPath, Object.assign({}, opts, { headers }));
+          const text = await res.text();
+          let data = text;
+          try { data = JSON.parse(text); } catch { /* plain text */ }
+          return reply({ status: res.status, ok: res.ok, data });
+        }
+        case 'triggerAgent': {
+          const text = repr(payload.text).trim();
+          if (!text) return reply(null, 'prompt text is required');
+          if (state.streaming) return reply(null, 'agent is busy — the current turn must finish first');
+          promptInput.value = text;
+          sendMessage();
+          return reply({ ok: true, sessionId: state.currentId });
+        }
+        case 'notify': {
+          pluginToast(repr(payload.message), payload.kind === 'error' ? 'error' : 'ok');
+          return reply({ ok: true });
+        }
+        case 'openView': {
+          const name = repr(payload.name);
+          if (!PANELS[name]) return reply(null, 'unknown view: ' + name);
+          showView(name);
+          return reply({ ok: true });
+        }
+        default:
+          return reply(null, 'unknown SDK call: ' + d.type);
+      }
+    } catch (e) {
+      reply(null, String((e && e.message) || e));
+    }
+  });
+
+  // ------------------------------------------------------------------
+  // Plugin Manager view
+  // ------------------------------------------------------------------
+  const STATUS_BADGE = {
+    enabled: ['ok', '● enabled'],
+    disabled: ['off', '○ disabled'],
+    error: ['err', '✕ error'],
+  };
+
+  function pluginCard(p) {
+    const m = p.manifest || {};
+    const card = document.createElement('div');
+    card.className = 'plugin-card' + (p.status === 'error' ? ' is-error' : '');
+    const head = document.createElement('div');
+    head.className = 'plugin-card-head';
+    const icon = document.createElement('span');
+    icon.className = 'plugin-card-icon';
+    if (typeof m.icon === 'string' && /^(https?:|\/)/.test(m.icon)) {
+      const img = document.createElement('img');
+      img.src = m.icon;
+      img.alt = '';
+      icon.appendChild(img);
+    } else {
+      icon.textContent = (typeof m.icon === 'string' && m.icon) || '🧩';
+    }
+    const title = document.createElement('div');
+    title.className = 'plugin-card-title-row';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'plugin-card-name';
+    nameEl.textContent = m.name || p.id;
+    const ver = document.createElement('span');
+    ver.className = 'plugin-card-ver';
+    ver.textContent = m.version ? 'v' + m.version : '';
+    if (m.builtin) {
+      const builtin = document.createElement('span');
+      builtin.className = 'plugin-card-builtin';
+      builtin.textContent = 'built-in';
+      title.appendChild(builtin);
+    }
+    title.appendChild(nameEl);
+    title.appendChild(ver);
+    const badge = document.createElement('span');
+    const b = STATUS_BADGE[p.status] || STATUS_BADGE.error;
+    badge.className = 'plugin-status ' + b[0];
+    badge.textContent = b[1];
+    head.appendChild(icon);
+    head.appendChild(title);
+    head.appendChild(badge);
+    card.appendChild(head);
+
+    if (m.description) {
+      const desc = document.createElement('p');
+      desc.className = 'plugin-card-desc';
+      desc.textContent = m.description;
+      card.appendChild(desc);
+    }
+    if (m.author) {
+      const auth = document.createElement('p');
+      auth.className = 'plugin-card-author';
+      auth.textContent = 'by ' + m.author + ' · ' + p.id;
+      card.appendChild(auth);
+    }
+    if (p.error) {
+      const err = document.createElement('p');
+      err.className = 'plugin-card-error';
+      err.textContent = '⚠ ' + p.error;
+      card.appendChild(err);
+    }
+    if (Array.isArray(m.permissions) && m.permissions.length) {
+      const chips = document.createElement('div');
+      chips.className = 'plugin-chips';
+      for (const perm of m.permissions) {
+        const chip = document.createElement('span');
+        chip.className = 'plugin-chip';
+        chip.textContent = perm;
+        chips.appendChild(chip);
+      }
+      card.appendChild(chips);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'plugin-actions';
+    const mk = (label, action, extra) => {
+      const b = document.createElement('button');
+      b.className = 'fe-action-btn' + (extra || '');
+      b.textContent = label;
+      b.dataset.pluginId = p.id;
+      b.dataset.pluginAction = action;
+      actions.appendChild(b);
+      return b;
+    };
+    if (p.status === 'error') {
+      mk('Enable', 'enable');
+    } else {
+      mk(p.enabled ? 'Disable' : 'Enable', 'toggle', p.enabled ? ' destructive' : '');
+    }
+    if (p.manifest && (p.enabled || p.status === 'error')) mk('Reload', 'reload');
+    if (Array.isArray(m.settingsSchema) && m.settingsSchema.length) mk('Settings', 'settings');
+    if (m.ui && p.status !== 'error') {
+      const open = mk('Open dashboard', 'open');
+      if (!p.enabled) open.disabled = true;
+    }
+    if (!m.builtin) mk('Uninstall', 'uninstall', ' destructive');
+    card.appendChild(actions);
+    return card;
+  }
+
+  async function renderPluginCards() {
+    const list = state.plugins || [];
+    pluginsListEl.innerHTML = '';
+    if (!list.length) {
+      const empty = document.createElement('div');
+      empty.className = 'fe-muted';
+      empty.textContent = 'No plugins installed yet — scaffold one with “New” above, or install a plugin directory/archive.';
+      pluginsListEl.appendChild(empty);
+      return;
+    }
+    for (const p of list) pluginsListEl.appendChild(pluginCard(p));
+  }
+
+  // Card actions (delegated — the list re-renders wholesale on every load).
+  pluginsListEl.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-plugin-action]');
+    if (!btn || btn.disabled) return;
+    const id = btn.dataset.pluginId;
+    const action = btn.dataset.pluginAction;
+    btn.disabled = true;
+    try {
+      if (action === 'toggle') {
+        const p = (state.plugins || []).find((x) => x.id === id);
+        const target = p && p.enabled ? 'disable' : 'enable';
+        await fetch('/api/plugins/' + encodeURIComponent(id) + '/' + target, { method: 'POST' });
+        await loadPlugins();
+      } else if (action === 'enable' || action === 'disable') {
+        await fetch('/api/plugins/' + encodeURIComponent(id) + '/' + action, { method: 'POST' });
+        await loadPlugins();
+      } else if (action === 'reload') {
+        await fetch('/api/plugins/' + encodeURIComponent(id) + '/reload', { method: 'POST' });
+        await loadPlugins();
+      } else if (action === 'open') {
+        const p = (state.plugins || []).find((x) => x.id === id);
+        if (p) pluginManifests[id] = p.manifest;
+        ensurePluginView(id);
+        showView('plugin:' + id);
+      } else if (action === 'settings') {
+        await openPluginSettings(id);
+      } else if (action === 'uninstall') {
+        if (!window.confirm('Uninstall plugin “' + id + '” and delete its directory?')) return;
+        const r = await fetch('/api/plugins/' + encodeURIComponent(id), { method: 'DELETE' }).then((x) => x.json());
+        if (r && !r.ok) { pluginToast((r && r.error) || 'uninstall failed', 'error'); return; }
+        // Drop the dashboard view so a disabled/uninstalled plugin leaves
+        // nothing behind in PANELS/SPLIT_TOOLS.
+        const name = 'plugin:' + id;
+        if (PANELS[name]) {
+          const el = PANELS[name];
+          if (el && el.parentNode) el.parentNode.removeChild(el);
+          delete PANELS[name];
+          delete SUBTITLES[name];
+          delete NAV_BTNS[name];
+          const i = SPLIT_TOOLS.indexOf(name);
+          if (i >= 0) SPLIT_TOOLS.splice(i, 1);
+          pluginFrames.delete(id);
+          if (state.split && state.splitTool === name) state.splitTool = 'files';
+        }
+        await loadPlugins();
+      }
+    } catch (err) {
+      pluginToast(String((err && err.message) || err), 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // ------------------------------------------------------------------
+  // Plugin settings modal
+  // ------------------------------------------------------------------
+  function settingsControl(schema, value) {
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-field plugin-settings-field';
+    const label = document.createElement('label');
+    label.textContent = schema.label || schema.key;
+    wrap.appendChild(label);
+    const key = schema.key;
+    if (schema.type === 'boolean') {
+      const lb = document.createElement('label');
+      lb.className = 'wh-check';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = !!value;
+      input.dataset.sk = key;
+      const span = document.createElement('span');
+      span.textContent = schema.hint || 'enabled';
+      lb.appendChild(input);
+      lb.appendChild(span);
+      wrap.appendChild(lb);
+    } else if (schema.type === 'select') {
+      const sel = document.createElement('select');
+      sel.className = 'modal-select';
+      sel.dataset.sk = key;
+      for (const opt of schema.options || []) {
+        const o = document.createElement('option');
+        o.value = String(opt.value);
+        o.textContent = opt.label || String(opt.value);
+        if (String(opt.value) === String(value)) o.selected = true;
+        sel.appendChild(o);
+      }
+      wrap.appendChild(sel);
+    } else {
+      const input = document.createElement('input');
+      input.dataset.sk = key;
+      input.placeholder = schema.placeholder || '';
+      if (schema.type === 'number') input.type = 'number';
+      input.value = value === undefined || value === null ? '' : String(value);
+      wrap.appendChild(input);
+    }
+    if (schema.hint && schema.type !== 'boolean') {
+      const hint = document.createElement('p');
+      hint.className = 'auto-hint';
+      hint.textContent = schema.hint;
+      wrap.appendChild(hint);
+    }
+    return wrap;
+  }
+
+  async function openPluginSettings(id) {
+    const p = (state.plugins || []).find((x) => x.id === id);
+    if (!p || !p.manifest) return;
+    pluginSettingsTitleEl.textContent = (p.manifest.name || id) + ' — settings';
+    pluginSettingsDescEl.textContent = p.manifest.description || '';
+    pluginSettingsIdEl.value = id;
+    pluginSettingsErrorEl.classList.add('hidden');
+    const r = await fetch('/api/plugins/' + encodeURIComponent(id) + '/settings').then((x) => x.json());
+    const values = (r && r.settings) || {};
+    pluginSettingsFieldsEl.innerHTML = '';
+    for (const s of p.manifest.settingsSchema || []) {
+      const v = values[s.key] !== undefined ? values[s.key] : s.default;
+      pluginSettingsFieldsEl.appendChild(settingsControl(s, v));
+    }
+    pluginSettingsModalEl.classList.remove('hidden');
+  }
+
+  function closePluginSettings() {
+    pluginSettingsModalEl.classList.add('hidden');
+  }
+
+  pluginSettingsFormEl.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = pluginSettingsIdEl.value;
+    const patch = {};
+    for (const field of pluginSettingsFieldsEl.querySelectorAll('[data-sk]')) {
+      const key = field.dataset.sk;
+      if (field.type === 'checkbox') patch[key] = field.checked;
+      else if (field.type === 'number') patch[key] = field.value === '' ? null : Number(field.value);
+      else patch[key] = field.value;
+    }
+    pluginSettingsErrorEl.classList.add('hidden');
+    const r = await fetch('/api/plugins/' + encodeURIComponent(id) + '/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }).then((x) => x.json());
+    if (!r || !r.ok) {
+      pluginSettingsErrorEl.textContent = (r && r.error) || 'save failed';
+      pluginSettingsErrorEl.classList.remove('hidden');
+      return;
+    }
+    closePluginSettings();
+    pluginToast('Settings saved for ' + id + ' ✓');
+    await loadPlugins();
+  });
+  document.getElementById('pluginSettingsClose').addEventListener('click', closePluginSettings);
+  document.getElementById('pluginSettingsCancel').addEventListener('click', closePluginSettings);
+  pluginSettingsModalEl.addEventListener('click', (e) => {
+    if (e.target === pluginSettingsModalEl) closePluginSettings();
+  });
+
+  // ------------------------------------------------------------------
+  // Install / scaffold forms
+  // ------------------------------------------------------------------
+  function togglePluginForm(showInstall) {
+    pluginsFormArea.classList.remove('hidden');
+    pluginsInstallForm.classList.toggle('hidden', !showInstall);
+    pluginsScaffoldForm.classList.toggle('hidden', showInstall);
+    if (showInstall) pluginsInstallSource.focus();
+    else pluginsScaffoldId.focus();
+  }
+  pluginsInstallBtn.addEventListener('click', () => togglePluginForm(true));
+  pluginsScaffoldBtn.addEventListener('click', () => togglePluginForm(false));
+
+  pluginsInstallGo.addEventListener('click', async () => {
+    const source = pluginsInstallSource.value.trim();
+    if (!source) { pluginsInstallMsg.textContent = 'Enter a directory or archive path.'; pluginsInstallMsg.className = 'plugin-form-msg err'; return; }
+    pluginsInstallGo.disabled = true;
+    try {
+      const r = await fetch('/api/plugins/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source }),
+      }).then((x) => x.json());
+      if (r && r.ok) {
+        pluginsInstallSource.value = '';
+        pluginsInstallMsg.textContent = 'Installed ' + r.id + ' (enabled).';
+        pluginsInstallMsg.className = 'plugin-form-msg ok';
+        await loadPlugins();
+      } else {
+        pluginsInstallMsg.textContent = (r && r.error) || 'install failed';
+        pluginsInstallMsg.className = 'plugin-form-msg err';
+      }
+    } catch (err) {
+      pluginsInstallMsg.textContent = String((err && err.message) || err);
+      pluginsInstallMsg.className = 'plugin-form-msg err';
+    } finally {
+      pluginsInstallGo.disabled = false;
+    }
+  });
+  pluginsInstallSource.addEventListener('keydown', (e) => { if (e.key === 'Enter') pluginsInstallGo.click(); });
+
+  pluginsScaffoldGo.addEventListener('click', async () => {
+    const id = pluginsScaffoldId.value.trim();
+    if (!id) { pluginsScaffoldMsg.textContent = 'Enter a plugin id (lowercase letters, digits, dashes).'; pluginsScaffoldMsg.className = 'plugin-form-msg err'; return; }
+    pluginsScaffoldGo.disabled = true;
+    try {
+      const r = await fetch('/api/plugins/scaffold', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, name: pluginsScaffoldName.value.trim(), withUi: pluginsScaffoldUi.checked }),
+      }).then((x) => x.json());
+      if (r && r.ok) {
+        pluginsScaffoldId.value = '';
+        pluginsScaffoldName.value = '';
+        pluginsScaffoldMsg.textContent = 'Created plugins/' + r.id + '/ — now enabled.';
+        pluginsScaffoldMsg.className = 'plugin-form-msg ok';
+        await loadPlugins();
+      } else {
+        pluginsScaffoldMsg.textContent = (r && r.error) || 'scaffold failed';
+        pluginsScaffoldMsg.className = 'plugin-form-msg err';
+      }
+    } catch (err) {
+      pluginsScaffoldMsg.textContent = String((err && err.message) || err);
+      pluginsScaffoldMsg.className = 'plugin-form-msg err';
+    } finally {
+      pluginsScaffoldGo.disabled = false;
+    }
+  });
+  pluginsScaffoldId.addEventListener('keydown', (e) => { if (e.key === 'Enter') pluginsScaffoldGo.click(); });
+
+  pluginsBtn.addEventListener('click', () => { showView('plugins'); closeSidebar(); });
+  pluginsBackChat.addEventListener('click', () => showView('chat'));
+  pluginsRefresh.addEventListener('click', () => loadPlugins().catch((err) => pluginToast(String(err && err.message || err), 'error')));
+
   webhooksBtn.addEventListener('click', () => { showView('webhooks'); closeSidebar(); });
   browserBtn.addEventListener('click', () => { showView('browser'); closeSidebar(); });
   webhooksBackChat.addEventListener('click', () => showView('chat'));
@@ -5225,6 +5889,10 @@
   $('#newChatBtn').addEventListener('click', newChat);
 
   (async function init() {
+    // Plugins boot: fetch /api/plugins, render the Tools -> Plugins sub-nav
+    // and pre-register dashboard views BEFORE workspace-state replay so a
+    // persisted split pane pointing at a plugin view resolves cleanly.
+    try { await loadPlugins(); } catch (e) { console.log('plugins init failed:', e); }
     restoreWorkspaceState(); // replay persisted split + Tools-collapse state
     await loadSessions();
     if (state.sessions.length) switchSession(state.sessions[0].id);

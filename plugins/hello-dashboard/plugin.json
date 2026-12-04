@@ -1,0 +1,42 @@
+{
+  "id": "hello-dashboard",
+  "name": "Hello Dashboard",
+  "version": "1.0.0",
+  "description": "Starter plugin demonstrating the full plugin architecture: a backend entry with its own Express routes and an agent tool, plus a live dashboard that registers under Tools -> Plugins.",
+  "author": "P-Agent",
+  "icon": "👋",
+  "builtin": true,
+  "entry": "index.js",
+  "ui": {
+    "entry": "index.html",
+    "navLabel": "Hello Dashboard",
+    "defaultRoute": "/"
+  },
+  "permissions": ["chat"],
+  "settingsSchema": [
+    {
+      "key": "greeting",
+      "label": "Greeting text",
+      "type": "text",
+      "default": "Hello from the Hello Dashboard plugin!",
+      "placeholder": "What should the dashboard + agent tool say?"
+    },
+    {
+      "key": "bling",
+      "label": "Show sparkle",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "color",
+      "label": "Accent color",
+      "type": "select",
+      "default": "violet",
+      "options": [
+        { "value": "violet", "label": "Violet" },
+        { "value": "emerald", "label": "Emerald" },
+        { "value": "amber", "label": "Amber" }
+      ]
+    }
+  ]
+}

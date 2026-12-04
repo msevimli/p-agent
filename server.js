@@ -14,6 +14,7 @@ const telegramBot = require('./services/telegramBot');
 const modelLifecycle = require('./services/modelLifecycle');
 const modelManager = require('./services/modelManager');
 const embedder = require('./services/embedder');
+const pluginManager = require('./services/pluginManager');
 
 const app = express();
 
@@ -48,6 +49,12 @@ app.use('/api/system', require('./routes/system'));
 app.use('/api/system/prompt', require('./routes/systemPrompt'));
 app.use('/api/webhooks', require('./routes/webhooks'));
 app.use('/api/browser', require('./routes/browser'));
+app.use('/api/plugins', require('./routes/plugins'));
+// Plugin dashboard assets: /plugin-assets/<plugin-id>/<file> (sandboxed).
+app.use('/plugin-assets', pluginManager.assetsRouter());
+// Per-plugin runtime dispatchers (/api/plugins/<id>/...) — mounted AFTER the
+// manager router so manager routes always win; load happens at boot below.
+pluginManager.mountAllRuntimes(app);
 
 // Malformed JSON bodies (any API) → clean 400 instead of Express's HTML error.
 app.use((err, _req, res, next) => {
@@ -73,6 +80,11 @@ app.listen(config.port, () => {
   console.log(`llama.cpp endpoint: ${config.llamaBaseUrl} (model ${config.llamaModel})`);
   automationManager.start();
   console.log('automation scheduler started');
+  // Plugin runtime: load every enabled plugin's backend entry in isolation.
+  // A broken plugin marks itself error and never takes the server down.
+  pluginManager
+    .init(app)
+    .catch((e) => console.log(`[plugins] boot failed: ${String((e && e.message) || e)}`));
   // Resume the Telegram channel if it was enabled before restart.
   telegramBot.syncStart();
   if (telegramBot.status().enabled) console.log('telegram channel: enabled (polling when token is set)');
