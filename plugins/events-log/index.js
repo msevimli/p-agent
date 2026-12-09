@@ -35,7 +35,13 @@ function connectUpstream(baseUrl) {
   if (upstream) { try { upstream.destroy(); } catch {} upstream = null; }
 
   let url;
-  try { url = new URL('/api/events', baseUrl); } catch { return; }
+  try {
+    // Tolerate a baseUrl that already ends with /api/events so the setting is
+    // not double-appended (would otherwise request /api/events/api/events).
+    const u = new URL(baseUrl);
+    if (!u.pathname.endsWith('/api/events')) u.pathname = '/api/events';
+    url = u;
+  } catch { return; }
 
   const req = http.get(url, { headers: { Accept: 'text/event-stream' } }, (res) => {
     if (res.statusCode !== 200) {

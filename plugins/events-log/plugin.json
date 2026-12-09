@@ -1,6 +1,6 @@
 {
   "id": "events-log",
-  "name": "Trading Events Log",
+  "name": "Quant Terminal",
   "version": "1.0.0",
   "description": "Subscribes to the local trading terminal's Server-Sent Events feed at /api/events and shows a live log of alerts, condition logs and paper-trade events.",
   "author": "P-Agent",
@@ -8,7 +8,7 @@
   "entry": "index.js",
   "ui": {
     "entry": "index.html",
-    "navLabel": "Events Log",
+    "navLabel": "Quant Terminal",
     "defaultRoute": "/"
   },
   "permissions": [],
