@@ -621,6 +621,11 @@
         </div>
         <!-- body: directory listing / file view -->
         <div id="fsList" class="flex-1 min-h-0 overflow-y-auto"></div>
+        <!-- right-click context menu for workspace-scoped file/folder ops
+             (menu visibility is the .open class — the Tailwind .hidden class
+             would lose to the CDN-injected stylesheet) -->
+        <div id="fsCtxMenu" class="fe-ctx-menu" data-hook="fe-ctx-menu" role="menu"
+          aria-label="File actions"></div>
       </main><!-- /fileExplorerView -->
 
       <!-- ===== Skills Management view ===== -->

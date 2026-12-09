@@ -425,6 +425,32 @@ html.dark .fs-entry.dir .fs-ic { color: #f59e0b; }
 }
 html.dark .fs-entry .fs-meta { color: #6b7280; }
 
+/* File Explorer right-click context menu (workspace-scoped ops).
+   Visibility is the .open class — never depend on the Tailwind .hidden
+   class here, the Play CDN stylesheet is injected AFTER this file and its
+   equal-specificity display rules would win. */
+.fe-ctx-menu {
+  position: fixed; z-index: 65; min-width: 11rem;
+  display: none; flex-direction: column;
+  background: #ffffff; border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 0.5rem; padding: 0.25rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+html.dark .fe-ctx-menu { background: #1f2430; border-color: rgba(148, 163, 184, 0.28); }
+.fe-ctx-menu.open { display: flex; }
+.fe-ctx-item {
+  display: flex; align-items: center; gap: 0.5rem;
+  width: 100%; text-align: left; padding: 0.4rem 0.7rem;
+  font-size: 0.82rem; color: #374151; border-radius: 0.35rem;
+  background: transparent; border: none; cursor: pointer;
+  white-space: nowrap; font-family: inherit;
+}
+html.dark .fe-ctx-item { color: #d1d5db; }
+.fe-ctx-item:hover { background: rgba(59, 130, 246, 0.14); }
+.fe-ctx-item.danger { color: #dc2626; }
+html.dark .fe-ctx-item.danger { color: #f87171; }
+.fe-ctx-item.danger:hover { background: rgba(220, 38, 38, 0.14); }
+
 /* File viewer */
 .fe-filehead {
   display: flex; align-items: flex-start; gap: 0.6rem;

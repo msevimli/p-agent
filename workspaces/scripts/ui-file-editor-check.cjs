@@ -45,8 +45,22 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let readMode = 'ok';
   let writeMode = 'ok';
   let confirmCalls = 0;
+  let confirmAnswer = true; // answered by the context-menu delete flows
+  let promptAnswer = null; // context-menu name prompts (window.prompt stub)
   let writePayload = null;
   let savedContent = 'hello world\nfoo world\n'; // mock disk state; writes update it
+  // workspace-op mock state: the root listing is MUTABLE (create/rename/move/
+  // delete keep it in sync, exactly like the real backend), so the refresh
+  // after each context-menu action can be asserted on real rendered rows.
+  const fsRootEntries = [
+    { name: 'hello.txt', path: 'hello.txt', type: 'file' },
+    { name: 'readme.md', path: 'readme.md', type: 'file' },
+    { name: 'workspaces', path: 'workspaces', type: 'directory' },
+    { name: 'sub', path: 'sub', type: 'directory' },
+  ];
+  const fsOps = []; // {action, body} log of workspace-op POSTs
+  let fsListCalls = 0; // /api/fs/list fetches (drives the "refreshed" asserts)
+  let fsFailNext = null; // one-shot {ok:false,error} for the error-toast net
   // markdown fixture: exercised by the preview-mode nets (render + sanitize).
   const MD_SAMPLE = ['# Deep Research Title', '', '**bold** and *italic* text', '', '- item one', '- item two', '',
     '> a quoted line', '', '<script>window.evil = 1</script>', '', '<img src="pic.png" onerror="window.evil=2">', '',
@@ -85,15 +99,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     }
     if (u.includes('/api/fs/list')) {
       const q = new URL(u, 'http://x').searchParams.get('path') || '';
+      fsListCalls += 1;
       const entries =
         q === 'workspaces'
           ? [{ name: 'ws.txt', path: 'workspaces/ws.txt', type: 'file' }]
-          : [
-              { name: 'hello.txt', path: 'hello.txt', type: 'file' },
-              { name: 'readme.md', path: 'readme.md', type: 'file' },
-              { name: 'workspaces', path: 'workspaces', type: 'directory' },
-              { name: 'sub', path: 'sub', type: 'directory' },
-            ];
+          : fsRootEntries.filter((e) => (q === '' ? !e.path.includes('/') : e.path.startsWith(q + '/')));
       return json({
         ok: true,
         path: q,
@@ -101,6 +111,45 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         entries,
         root: '/workspace',
       });
+    }
+    // workspace-scoped ops (context-menu flows): mutate the mock listing
+    const fsOpMatch = isPost ? u.match(/\/api\/fs\/(create|mkdir|rename|move|delete)$/) : null;
+    if (fsOpMatch) {
+      const body = JSON.parse(opts.body);
+      fsOps.push({ action: fsOpMatch[1], body });
+      if (fsFailNext) {
+        const msg = fsFailNext;
+        fsFailNext = null;
+        return json({ ok: false, error: msg }, 400);
+      }
+      const rowOf = (p) => fsRootEntries.find((e) => e.path === p);
+      const nameOf = (p) => p.split('/').pop();
+      if (fsOpMatch[1] === 'create' || fsOpMatch[1] === 'mkdir') {
+        if (rowOf(body.path)) return json({ ok: false, error: `${body.path} already exists` }, 409);
+        const type = fsOpMatch[1] === 'mkdir' ? 'directory' : 'file';
+        fsRootEntries.push({ name: nameOf(body.path), path: body.path, type });
+        return json({ ok: true, path: body.path, created: true, directory: type === 'directory' });
+      }
+      if (fsOpMatch[1] === 'rename') {
+        const e = rowOf(body.path);
+        if (!e) return json({ ok: false, error: `no such file or folder: ${body.path}` }, 400);
+        e.name = body.new_name;
+        e.path = body.path.slice(0, body.path.lastIndexOf('/') + 1) + body.new_name;
+        return json({ ok: true, path: e.path, renamed: true });
+      }
+      if (fsOpMatch[1] === 'move') {
+        const e = rowOf(body.path);
+        if (!e) return json({ ok: false, error: `no such file or folder: ${body.path}` }, 400);
+        e.path = (body.to ? body.to + '/' : '') + e.name;
+        return json({ ok: true, path: e.path, moved: true });
+      }
+      if (fsOpMatch[1] === 'delete') {
+        const i = fsRootEntries.findIndex((x) => x.path === body.path);
+        if (i === -1) return json({ ok: false, error: `no such file or folder: ${body.path}` }, 400);
+        const [gone] = fsRootEntries.splice(i, 1);
+        return json({ ok: true, path: body.path, deleted: true, directory: gone.type === 'directory' });
+      }
+      return json({ ok: false, error: 'unknown op' }, 400);
     }
     if (!isPost) {
       if (u.includes('/api/sessions')) return json([]);
@@ -130,7 +179,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         .replace('hello moon', '<span class="hljs-cross">hello moon</span>');
     },
   };
-  window.confirm = () => { confirmCalls++; return true; };
+  window.confirm = () => { confirmCalls++; return confirmAnswer; };
+  window.prompt = () => promptAnswer;
   dom.window.eval(appJs);
 
   await sleep(400); // initial boot fetches resolve
@@ -309,6 +359,157 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   t('md: after save returns to the rendered preview', !!mdView() && /Edited Title/.test(mdView().textContent), '');
   t('md: saved content is re-rendered (heading updated)', !!(mdView() && mdView().querySelector('h1')) && /Edited Title/.test(mdView().querySelector('h1').textContent), '');
   t('md: toggle state resets to preview after editing', !(mdView() && mdView().querySelector('script')) && window.evil === undefined, '');
+
+  // -------------------------------------------------------------- context menu
+  // Right-click workspace ops: menu contents per target, payloads, refresh,
+  // dismissal (Escape / outside click), cancel paths, error surfacing and the
+  // native-menu preservation guarantee in previews/editor.
+  const fsListEl = $('#fsList');
+  const menu = () => $('#fsCtxMenu');
+  const menuItems = () => [...window.document.querySelectorAll('#fsCtxMenu [data-hook=fe-ctx-item]')];
+  const menuLabels = () => menuItems().map((b) => b.textContent.trim());
+  const rcm = (target) =>
+    target.dispatchEvent(
+      new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 320, clientY: 210 })
+    );
+  const escKey = () =>
+    window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  const rowWith = (txt) =>
+    [...window.document.querySelectorAll('#fsList .fs-entry')].find((r) => (r.textContent || '').includes(txt));
+
+  t('ctx: menu element exists and starts closed', !!menu() && !menu().classList.contains('open'), menu() ? menu().className : 'no menu');
+
+  // back on the root listing from the markdown preview
+  [...window.document.querySelectorAll('#fsList .fe-btn-back')].find((b) => (b.textContent || '').includes('folder')).click();
+  await sleep(80);
+  t('ctx: back on the root listing', [...window.document.querySelectorAll('#fsList .fs-entry')].length === 4, '');
+
+  // empty-space menu
+  rcm(fsListEl);
+  t('ctx: right-click empty space opens the menu', menu().classList.contains('open'), '');
+  t('ctx: empty-space menu = New file + New folder only', JSON.stringify(menuLabels()) === JSON.stringify(['New file', 'New folder']), JSON.stringify(menuLabels()));
+
+  // New file flow
+  promptAnswer = 'fresh.txt';
+  const listBefore = fsListCalls;
+  menuItems()[0].click();
+  await sleep(80);
+  t('ctx: New file POSTs /api/fs/create with the joined path', fsOps.length === 1 && fsOps[0].action === 'create' && fsOps[0].body.path === 'fresh.txt', JSON.stringify(fsOps));
+  t('ctx: menu closes after the action', !menu().classList.contains('open'), '');
+  t('ctx: listing refreshes showing the new file', fsListCalls === listBefore + 1 && !!rowWith('fresh.txt'), `calls=${fsListCalls}`);
+
+  // New folder flow
+  promptAnswer = 'fresh-dir';
+  rcm(fsListEl);
+  t('ctx: reopens for the folder action', menu().classList.contains('open'), '');
+  menuItems()[1].click();
+  await sleep(80);
+  t('ctx: New folder POSTs /api/fs/mkdir', fsOps.length === 2 && fsOps[1].action === 'mkdir' && fsOps[1].body.path === 'fresh-dir', JSON.stringify(fsOps[1]));
+  const dirRow = rowWith('fresh-dir');
+  t('ctx: new folder row renders as a directory', !!dirRow && dirRow.classList.contains('dir'), '');
+
+  // file-row menu = rename/move/delete only
+  rcm(rowWith('hello.txt'));
+  t('ctx: file row menu = Rename/Move/Delete', JSON.stringify(menuLabels()) === JSON.stringify(['Rename…', 'Move…', 'Delete']), JSON.stringify(menuLabels()));
+  t('ctx: Delete item is marked danger', menuItems()[2].classList.contains('danger'), '');
+  escKey();
+  t('ctx: Escape closes the menu', !menu().classList.contains('open'), '');
+
+  // folder-row menu = everything
+  rcm(rowWith('fresh-dir'));
+  t('ctx: folder row menu = New file/New folder/Rename/Move/Delete', JSON.stringify(menuLabels()) === JSON.stringify(['New file', 'New folder', 'Rename…', 'Move…', 'Delete']), JSON.stringify(menuLabels()));
+  promptAnswer = 'inner.txt';
+  menuItems()[0].click(); // New file on a folder targets the folder itself
+  await sleep(80);
+  t('ctx: New file on a folder targets the folder', fsOps.length === 3 && fsOps[2].action === 'create' && fsOps[2].body.path === 'fresh-dir/inner.txt', JSON.stringify(fsOps[2]));
+  // the refresh lands INSIDE the targeted folder (where the item now lives) —
+  // step back out to the root listing
+  rowWith('..').click();
+  await sleep(80);
+  t('ctx: folder-target create navigated into the folder and back out', !!rowWith('fresh-dir') && !!rowWith('hello.txt'), '');
+  rcm(rowWith('fresh-dir'));
+  window.document.body.click();
+  t('ctx: outside click closes the menu', !menu().classList.contains('open'), '');
+  t('ctx: outside click did not navigate', !!rowWith('hello.txt'), '');
+
+  // rename flow
+  promptAnswer = 'hello2.txt';
+  rcm(rowWith('hello.txt'));
+  menuItems().find((b) => b.textContent === 'Rename…').click();
+  await sleep(80);
+  t('ctx: Rename POSTs /api/fs/rename', fsOps.length === 4 && fsOps[3].action === 'rename' && fsOps[3].body.path === 'hello.txt' && fsOps[3].body.new_name === 'hello2.txt', JSON.stringify(fsOps[3]));
+  const names = [...window.document.querySelectorAll('#fsList .fs-entry')].map((r) => r.textContent || '');
+  t('ctx: renamed row replaces the old one', names.some((x) => x.includes('hello2.txt')) && !names.some((x) => x.includes('hello.txt')), JSON.stringify(names));
+
+  // move flow (into the sub folder)
+  promptAnswer = 'sub';
+  rcm(rowWith('hello2.txt'));
+  menuItems().find((b) => b.textContent === 'Move…').click();
+  await sleep(80);
+  t('ctx: Move POSTs /api/fs/move', fsOps.length === 5 && fsOps[4].action === 'move' && fsOps[4].body.path === 'hello2.txt' && fsOps[4].body.to === 'sub', JSON.stringify(fsOps[4]));
+  t('ctx: moved row leaves the current listing', !rowWith('hello2.txt'), '');
+
+  // delete flow: declined confirm sends nothing, accepted sends recursive:false
+  fsOps.length = 0;
+  confirmAnswer = false;
+  rcm(rowWith('fresh.txt'));
+  menuItems().find((b) => b.textContent === 'Delete').click();
+  await sleep(40);
+  t('ctx: declined delete sends nothing', fsOps.length === 0, JSON.stringify(fsOps));
+  t('ctx: declined delete keeps the row', !!rowWith('fresh.txt'), '');
+  confirmAnswer = true;
+  rcm(rowWith('fresh.txt'));
+  menuItems().find((b) => b.textContent === 'Delete').click();
+  await sleep(80);
+  t('ctx: Delete POSTs /api/fs/delete (recursive:false for files)', fsOps.length === 1 && fsOps[0].action === 'delete' && fsOps[0].body.path === 'fresh.txt' && fsOps[0].body.recursive === false, JSON.stringify(fsOps[0]));
+  t('ctx: deleted row leaves the listing', !rowWith('fresh.txt'), '');
+
+  // folder delete carries recursive:true
+  fsOps.length = 0;
+  rcm(rowWith('fresh-dir'));
+  menuItems().find((b) => b.textContent === 'Delete').click();
+  await sleep(80);
+  t('ctx: folder delete sends recursive:true', fsOps.length === 1 && fsOps[0].body.recursive === true && fsOps[0].body.path === 'fresh-dir', JSON.stringify(fsOps[0]));
+  t('ctx: deleted folder leaves the listing', !rowWith('fresh-dir'), '');
+
+  // cancelled name prompt -> no request
+  fsOps.length = 0;
+  promptAnswer = null;
+  rcm(fsListEl);
+  menuItems()[0].click();
+  await sleep(40);
+  t('ctx: cancelled name prompt sends nothing and closes', fsOps.length === 0 && !menu().classList.contains('open'), JSON.stringify(fsOps));
+
+  // backend rejection -> toast with the server error, no refresh
+  fsFailNext = 'cannot move a folder into itself or one of its subfolders';
+  promptAnswer = 'sub';
+  const callsBefore = fsListCalls;
+  rcm(rowWith('sub'));
+  menuItems().find((b) => b.textContent === 'Move…').click();
+  await sleep(80);
+  const toastEl = $('#skillToast');
+  t('ctx: rejected op surfaces the backend error in a toast', !!toastEl && /cannot move a folder into itself/.test(toastEl.textContent || ''), toastEl ? toastEl.textContent : 'no toast');
+  t('ctx: rejected op does not refresh the listing', fsListCalls === callsBefore, `calls=${fsListCalls}`);
+
+  // native browser menu preserved in the file preview and the editor
+  rowWith('readme.md').click();
+  await sleep(80);
+  rcm($('#fsList .fe-mdview'));
+  t('ctx: right-click in the md preview keeps the native menu', !menu().classList.contains('open'), '');
+  [...window.document.querySelectorAll('#fsList .fe-btn-back')].find((b) => (b.textContent || '').includes('edit')).click();
+  await sleep(80);
+  rcm($('textarea[data-hook=fe-editor]'));
+  t('ctx: right-click in the editor keeps the native menu', !menu().classList.contains('open'), '');
+
+  // parent (..) row inside a subfolder acts like empty space
+  [...window.document.querySelectorAll('#fsList .fe-btn-back')].find((b) => (b.textContent || '').includes('folder')).click();
+  await sleep(80);
+  rowWith('sub').click();
+  await sleep(80);
+  const upRow = rowWith('..');
+  t('ctx: parent row present inside a subfolder', !!upRow, '');
+  rcm(upRow);
+  t('ctx: right-click on the parent row acts like empty space', JSON.stringify(menuLabels()) === JSON.stringify(['New file', 'New folder']), JSON.stringify(menuLabels()));
 
   const fails = results.filter((r) => r.startsWith('FAIL'));
   console.log(results.join('\n'));

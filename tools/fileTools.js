@@ -29,6 +29,47 @@ function relOf(abs) {
   return r || '.';
 }
 
+/**
+ * Strict containment resolver for the File Explorer's workspace operations
+ * (create/mkdir/rename/move/delete). Like resolveWithin() it refuses lexical
+ * escapes (`..` traversal, absolute paths outside ROOT) — but it ALSO checks
+ * realpaths: the resolved path is only accepted when its deepest existing
+ * ancestor (and the leaf itself, when it exists) realpath-resolves INSIDE
+ * the realpath of ROOT. A symlink anywhere along the path that points out of
+ * the workspace is therefore rejected, even though its lexical path looks
+ * contained.
+ */
+function resolveStrict(rel) {
+  if (typeof rel !== 'string' || rel === '') return null;
+  const abs = path.resolve(ROOT, rel);
+  if (abs !== ROOT && !abs.startsWith(ROOT + path.sep)) return null;
+  let realRoot;
+  try {
+    realRoot = fs.realpathSync(ROOT);
+  } catch {
+    realRoot = ROOT;
+  }
+  let probe = abs;
+  for (;;) {
+    let real;
+    try {
+      real = fs.realpathSync(probe);
+    } catch (e) {
+      // Leaf (or a lower ancestor) does not exist yet — walk up to the
+      // deepest existing ancestor: its realpath covers every symlink
+      // component along the path. Other errors (EACCES…) refuse loudly.
+      if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) {
+        const parent = path.dirname(probe);
+        if (parent === probe) return null; // walked past the root
+        probe = parent;
+        continue;
+      }
+      return null;
+    }
+    return real === realRoot || real.startsWith(realRoot + path.sep) ? abs : null;
+  }
+}
+
 function fail(err) {
   return { ok: false, error: err && err.message ? err.message : String(err) };
 }
@@ -270,4 +311,4 @@ const deleteFileTool = {
   },
 };
 
-module.exports = { tools: [readFileTool, writeFileTool, editFileTool, listFilesTool, deleteFileTool], resolveWithin, ROOT };
+module.exports = { tools: [readFileTool, writeFileTool, editFileTool, listFilesTool, deleteFileTool], resolveWithin, resolveStrict, ROOT };

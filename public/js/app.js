@@ -1798,12 +1798,15 @@
         : FE_FILE_ICON) +
       `<span class="fs-name">${escapeHtml(name)}</span>` +
       (type === 'file' ? '<span class="fs-meta">file</span>' : '');
+    row.dataset.path = relPath; // consumed by the right-click context menu
+    row.dataset.type = type;
     row.addEventListener('click', onClick);
     return row;
   }
 
   async function loadFsDir(rel) {
     state.fsDir = rel || '';
+    closeFsMenu(); // a stale floating menu must never survive a re-render
     fsList.classList.remove('fe-editing'); // leaving any open editor
     renderBreadcrumb();
     fsList.innerHTML = '<div class="fs-muted">Loading…</div>';
@@ -1838,6 +1841,7 @@
   }
 
   async function openFsFile(entry) {
+    closeFsMenu(); // a stale floating menu must never survive a re-render
     fsList.classList.remove('fe-editing'); // leaving any open editor
     fsList.innerHTML = '<div class="fs-muted">Loading file…</div>';
     let data;
@@ -2148,6 +2152,176 @@
   fsBackChat.addEventListener('click', () => showView('chat'));
   $('#fsGoRoot').addEventListener('click', () => loadFsDir(''));
   $('#fsGoWs').addEventListener('click', () => loadFsDir('workspaces'));
+
+  // ------------------------------------------------------------- file ops
+  // Right-click context menu with workspace-scoped file/folder operations.
+  // Bound to #fsList ONLY — the native browser menu stays untouched in the
+  // editor, the file previews and everywhere outside the workspace tree, so
+  // no normal browser shortcuts outside it are hijacked.
+  const fsCtxMenu = $('#fsCtxMenu');
+
+  function fsMenuOpen() {
+    return fsCtxMenu.classList.contains('open');
+  }
+
+  function closeFsMenu() {
+    fsCtxMenu.classList.remove('open');
+  }
+
+  function showFsMenu(x, y, items) {
+    fsCtxMenu.innerHTML = '';
+    items.forEach((it) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'fe-ctx-item' + (it.danger ? ' danger' : '');
+      btn.setAttribute('role', 'menuitem');
+      btn.setAttribute('data-hook', 'fe-ctx-item');
+      btn.textContent = it.label;
+      btn.addEventListener('click', () => {
+        closeFsMenu();
+        it.run();
+      });
+      fsCtxMenu.appendChild(btn);
+    });
+    fsCtxMenu.classList.add('open');
+    // Keep the menu inside the viewport (offsets force a synchronous layout).
+    const mw = fsCtxMenu.offsetWidth;
+    const mh = fsCtxMenu.offsetHeight;
+    const pad = 8;
+    fsCtxMenu.style.left = Math.max(pad, Math.min(x, (window.innerWidth || 0) - mw - pad)) + 'px';
+    fsCtxMenu.style.top = Math.max(pad, Math.min(y, (window.innerHeight || 0) - mh - pad)) + 'px';
+  }
+
+  // POST an operation and translate transport/API failures into Error messages
+  // the caller can toast. The backend is the containment authority; these
+  // wrappers only surface its error text.
+  async function fsOp(action, body) {
+    const res = await fetch('/api/fs/' + action, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) throw new Error(out.error || 'Operation failed');
+    return out;
+  }
+
+  function fsJoin(dir, name) {
+    return dir ? dir + '/' + name : name;
+  }
+
+  async function fsNewItem(kind, baseDir) {
+    const dir = typeof baseDir === 'string' && baseDir !== '' ? baseDir : state.fsDir || '';
+    const raw = window.prompt(`New ${kind}${dir ? ` in "${dir}"` : ' at the root'}:`);
+    if (raw === null) return; // cancelled
+    const name = raw.trim();
+    if (!name) {
+      modelToast(`${kind === 'file' ? 'file' : 'folder'} name must not be empty`);
+      return;
+    }
+    try {
+      await fsOp(kind === 'file' ? 'create' : 'mkdir', { path: fsJoin(dir, name) });
+      loadFsDir(dir); // immediate refresh of the listing
+    } catch (err) {
+      modelToast(err.message);
+    }
+  }
+
+  async function fsRenameItem(entry) {
+    const raw = window.prompt(`Rename "${entry.name}" to:`, entry.name);
+    if (raw === null) return;
+    const name = raw.trim();
+    if (!name) {
+      modelToast('name must not be empty');
+      return;
+    }
+    try {
+      await fsOp('rename', { path: entry.path, new_name: name });
+      loadFsDir(state.fsDir);
+    } catch (err) {
+      modelToast(err.message);
+    }
+  }
+
+  async function fsMoveItem(entry) {
+    const raw = window.prompt(
+      `Move "${entry.name}" into folder (relative, e.g. sub/deep; blank = root):`,
+      ''
+    );
+    if (raw === null) return;
+    try {
+      await fsOp('move', { path: entry.path, to: raw.trim() });
+      loadFsDir(state.fsDir);
+    } catch (err) {
+      modelToast(err.message);
+    }
+  }
+
+  async function fsDeleteItem(entry) {
+    const isDir = entry.type === 'directory';
+    const what = isDir ? `"${entry.name}" and everything inside it` : `"${entry.name}"`;
+    if (!window.confirm(`Delete ${what}? This cannot be undone.`)) return;
+    try {
+      await fsOp('delete', { path: entry.path, recursive: isDir });
+      loadFsDir(state.fsDir);
+    } catch (err) {
+      modelToast(err.message);
+    }
+  }
+
+  function buildFsMenuItems(entry) {
+    const items = [];
+    // New file / New folder: on empty space and on folders (create INSIDE
+    // the right-clicked folder), never on plain files.
+    if (!entry || entry.type === 'directory') {
+      items.push({ label: 'New file', run: () => fsNewItem('file', entry && entry.path) });
+      items.push({ label: 'New folder', run: () => fsNewItem('folder', entry && entry.path) });
+    }
+    if (entry) {
+      items.push({ label: 'Rename…', run: () => fsRenameItem(entry) });
+      items.push({ label: 'Move…', run: () => fsMoveItem(entry) });
+      items.push({ label: 'Delete', danger: true, run: () => fsDeleteItem(entry) });
+    }
+    return items;
+  }
+
+  fsList.addEventListener('contextmenu', (e) => {
+    // While a file is open or being edited the native menu stays available
+    // (copy/paste, spellcheck) — the workspace ops only make sense against
+    // the directory listing.
+    if (fsList.classList.contains('fe-editing')) return;
+    if (fsList.querySelector('.fe-fileview, .fe-mdview, .fe-editor-wrap')) return;
+    const row = e.target.closest('.fs-entry');
+    let entry = null;
+    if (row) {
+      // The `..` row is the parent link, not a real entry — treat it as
+      // empty space (New file / New folder in the current directory).
+      const isUpRow = row.classList.contains('dir') && row.dataset.path === '';
+      if (!isUpRow) {
+        entry = {
+          name: row.querySelector('.fs-name') ? row.querySelector('.fs-name').textContent : '',
+          path: row.dataset.path || '',
+          type: row.classList.contains('dir') ? 'directory' : 'file',
+        };
+      }
+    }
+    e.preventDefault(); // suppress the native browser menu inside the listing
+    showFsMenu(e.clientX, e.clientY, buildFsMenuItems(entry));
+  });
+
+  // Close on outside click, Escape, scroll, resize — never on the menu's own
+  // items (they close themselves and run their action).
+  document.addEventListener('click', (e) => {
+    if (fsMenuOpen() && !fsCtxMenu.contains(e.target)) closeFsMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && fsMenuOpen()) {
+      e.preventDefault();
+      closeFsMenu();
+    }
+  });
+  fsList.addEventListener('scroll', closeFsMenu);
+  window.addEventListener('resize', closeFsMenu);
 
   // ------------------------------------------------------------- sessions
   async function loadSessions() {

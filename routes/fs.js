@@ -7,17 +7,27 @@
  * resolveWithin() (nothing can escape config.workRoot).
  *
  * Endpoints:
- *   GET  /api/fs/list               ->  { ok, path, count, entries, root }
- *   GET  /api/fs/read?path=<rel>    ->  { ok, path, bytes, content } (WHOLE file)
- *   GET  /api/fs/read?path=<rel>&full=1 -> same whole-file read (compat no-op)
- *   POST /api/fs/write              ->  { path, content } -> { ok, path, bytes, saved }
- *   POST /api/fs/patch              ->  { path, old_text, new_text, replace_all? }
+ *   GET   /api/fs/list               ->  { ok, path, count, entries, root }
+ *   GET   /api/fs/read?path=<rel>    ->  { ok, path, bytes, content } (WHOLE file)
+ *   GET   /api/fs/read?path=<rel>&full=1 -> same whole-file read (compat no-op)
+ *   POST  /api/fs/write              ->  { path, content } -> { ok, path, bytes, saved }
+ *   POST  /api/fs/patch              ->  { path, old_text, new_text, replace_all? }
+ *
+ * Workspace-scoped operations (File Explorer context menu) — every one runs
+ * through resolveStrict() (lexical path.resolve containment PLUS a realpath
+ * check against the workspace root), so `../` traversal, absolute paths
+ * outside the root and symlinks escaping the workspace are all rejected:
+ *   POST /api/fs/create   { path }                -> new EMPTY file (409 if exists)
+ *   POST /api/fs/mkdir    { path }                -> new folder (409 if exists)
+ *   POST /api/fs/rename   { path, new_name }      -> rename within the same folder
+ *   POST /api/fs/move     { path, to }            -> move into folder `to` ('' = root)
+ *   POST /api/fs/delete   { path, recursive? }    -> delete file, or folder with recursive:true
  */
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const config = require('../config');
-const { tools, ROOT, resolveWithin } = require('../tools/fileTools');
+const { tools, ROOT, resolveWithin, resolveStrict } = require('../tools/fileTools');
 
 const byName = (n) => tools.find((t) => t.name === n);
 const listFilesTool = byName('list_files');
@@ -25,6 +35,180 @@ const writeFileTool = byName('write_file');
 const editFileTool = byName('edit_file');
 
 const router = express.Router();
+
+// ---------------------------------------------------------------------------
+// Workspace-scoped file & folder operations (Explorer right-click context
+// menu). All paths run through resolveStrict(): lexical path.resolve against
+// ROOT PLUS a realpath check, so `../` traversal, absolute paths outside the
+// workspace and symlinks escaping it are refused before any fs touch.
+// ---------------------------------------------------------------------------
+
+// A bare name for rename targets: one segment, no separators/dots/control chars.
+const NAME_RE = /^[^/\\]+$/;
+function validName(n) {
+  return (
+    typeof n === 'string' &&
+    n.length > 0 &&
+    n.length <= 200 &&
+    NAME_RE.test(n) &&
+    n !== '.' &&
+    n !== '..' &&
+    !/[\u0000-\u001f\u007f]/.test(n)
+  );
+}
+
+function relOf(abs) {
+  const r = path.relative(ROOT, abs);
+  return r || '.';
+}
+
+function exists(abs) {
+  try {
+    fs.lstatSync(abs);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function statOrNull(abs) {
+  try {
+    return fs.lstatSync(abs);
+  } catch {
+    return null;
+  }
+}
+
+const bad = (res, status, msg) => res.status(status).json({ ok: false, error: msg });
+
+// POST /api/fs/create { path } -> new EMPTY file (parent dirs auto-created)
+router.post('/create', (req, res) => {
+  const relPath = req.body && req.body.path;
+  if (typeof relPath !== 'string' || relPath.trim() === '') {
+    return bad(res, 400, 'path is required');
+  }
+  const abs = resolveStrict(relPath);
+  if (!abs) return bad(res, 400, 'path escapes the workspace root');
+  if (abs === ROOT) return bad(res, 400, 'cannot create a file at the workspace root itself');
+  const name = path.basename(abs);
+  if (!validName(name)) return bad(res, 400, `invalid file name: ${JSON.stringify(name)}`);
+  if (exists(abs)) return bad(res, 409, `${relOf(abs)} already exists`);
+  try {
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, '', 'utf8');
+  } catch (e) {
+    return bad(res, 400, e && e.message ? e.message : String(e));
+  }
+  res.json({ ok: true, path: relOf(abs), created: true, directory: false });
+});
+
+// POST /api/fs/mkdir { path } -> new folder (parent dirs auto-created)
+router.post('/mkdir', (req, res) => {
+  const relPath = req.body && req.body.path;
+  if (typeof relPath !== 'string' || relPath.trim() === '') {
+    return bad(res, 400, 'path is required');
+  }
+  const abs = resolveStrict(relPath);
+  if (!abs) return bad(res, 400, 'path escapes the workspace root');
+  if (abs === ROOT) return bad(res, 400, 'cannot create the workspace root itself');
+  const name = path.basename(abs);
+  if (!validName(name)) return bad(res, 400, `invalid folder name: ${JSON.stringify(name)}`);
+  if (exists(abs)) return bad(res, 409, `${relOf(abs)} already exists`);
+  try {
+    fs.mkdirSync(abs, { recursive: true });
+  } catch (e) {
+    return bad(res, 400, e && e.message ? e.message : String(e));
+  }
+  res.json({ ok: true, path: relOf(abs), created: true, directory: true });
+});
+
+// POST /api/fs/rename { path, new_name } -> rename within the same folder
+router.post('/rename', (req, res) => {
+  const relPath = req.body && req.body.path;
+  const newName = req.body && req.body.new_name;
+  if (typeof relPath !== 'string' || relPath.trim() === '') {
+    return bad(res, 400, 'path is required');
+  }
+  const abs = resolveStrict(relPath);
+  if (!abs) return bad(res, 400, 'path escapes the workspace root');
+  if (abs === ROOT) return bad(res, 400, 'cannot rename the workspace root');
+  if (!validName(newName)) {
+    return bad(res, 400, `invalid name: ${JSON.stringify(newName)} — use a single name without / or ..`);
+  }
+  const oldName = path.basename(abs);
+  if (oldName === newName) return bad(res, 400, 'new name is the same as the current name');
+  if (!exists(abs)) return bad(res, 400, `no such file or folder: ${relOf(abs)}`);
+  const dest = path.join(path.dirname(abs), newName);
+  if (exists(dest)) return bad(res, 409, `${relOf(dest)} already exists`);
+  try {
+    fs.renameSync(abs, dest);
+  } catch (e) {
+    return bad(res, 400, e && e.message ? e.message : String(e));
+  }
+  res.json({ ok: true, path: relOf(dest), renamed: true });
+});
+
+// POST /api/fs/move { path, to } -> move into folder `to` ('' / '.' = root)
+router.post('/move', (req, res) => {
+  const relPath = req.body && req.body.path;
+  const toRaw = req.body && req.body.to;
+  if (typeof relPath !== 'string' || relPath.trim() === '') {
+    return bad(res, 400, 'path is required');
+  }
+  const abs = resolveStrict(relPath);
+  if (!abs) return bad(res, 400, 'path escapes the workspace root');
+  if (abs === ROOT) return bad(res, 400, 'cannot move the workspace root');
+  if (!exists(abs)) return bad(res, 400, `no such file or folder: ${relOf(abs)}`);
+  const toRel = typeof toRaw === 'string' && toRaw.trim() !== '' ? toRaw : '.';
+  const toAbs = resolveStrict(toRel);
+  if (!toAbs) return bad(res, 400, 'move target escapes the workspace root');
+  const toStat = statOrNull(toAbs);
+  if (!toStat) return bad(res, 400, `move target not found: ${toRel}`);
+  if (!toStat.isDirectory()) return bad(res, 400, `move target is not a folder: ${toRel}`);
+  const dest = path.join(toAbs, path.basename(abs));
+  // A folder must never be moved into itself or one of its own subfolders
+  // (realpath comparison so symlinked targets are judged by their true path).
+  const srcReal = fs.realpathSync(abs);
+  const toReal = fs.realpathSync(toAbs);
+  if (toReal === srcReal || toReal.startsWith(srcReal + path.sep)) {
+    return bad(res, 400, 'cannot move a folder into itself or one of its subfolders');
+  }
+  if (exists(dest)) return bad(res, 409, `${relOf(dest)} already exists`);
+  try {
+    fs.renameSync(abs, dest);
+  } catch (e) {
+    return bad(res, 400, e && e.message ? e.message : String(e));
+  }
+  res.json({ ok: true, path: relOf(dest), moved: true });
+});
+
+// POST /api/fs/delete { path, recursive? } -> delete a file, or a folder
+// (folders require recursive: true — the UI confirms before sending it)
+router.post('/delete', (req, res) => {
+  const relPath = req.body && req.body.path;
+  if (typeof relPath !== 'string' || relPath.trim() === '') {
+    return bad(res, 400, 'path is required');
+  }
+  const abs = resolveStrict(relPath);
+  if (!abs) return bad(res, 400, 'path escapes the workspace root');
+  if (abs === ROOT) return bad(res, 400, 'cannot delete the workspace root');
+  const st = statOrNull(abs);
+  if (!st) return bad(res, 400, `no such file or folder: ${relOf(abs)}`);
+  const isDir = st.isDirectory();
+  try {
+    if (isDir) {
+      if (req.body && req.body.recursive !== true) {
+        return bad(res, 400, `${relOf(abs)} is a folder — pass recursive: true to delete it and its contents`);
+      }
+      fs.rmSync(abs, { recursive: true, force: false });
+    } else {
+      fs.unlinkSync(abs); // symlink leaves unlink the link itself (already realpath-checked)
+    }
+  } catch (e) {
+    return bad(res, 400, e && e.message ? e.message : String(e));
+  }
+  res.json({ ok: true, path: relOf(abs), deleted: true, directory: isDir });
+});
 
 // GET /api/fs/list?path=<rel-dir>  ->  { ok, path, count, entries, root }
 router.get('/list', (req, res) => {
