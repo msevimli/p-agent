@@ -92,6 +92,7 @@
       <div><b>Version</b><span id="mVer">…</span></div>
       <div><b>Connection</b><span id="conn">connecting…</span></div>
       <div><b>Clients</b><span id="clients">0</span></div>
+      <div><b>Stored</b><span id="stored">0</span></div>
     </div>
 
     <div class="card">
@@ -122,6 +123,7 @@
       var sdk = window.PAgentPluginSDK;
       var $ = function (id) { return document.getElementById(id); };
       var events = [];
+      var seenKeys = {}; // dedupe: persisted history vs live stream (same id/event replayed)
       var filterType = null;
       var TYPES = ['alert', 'condition_log', 'paper_bot', 'trade_upsert', 'trade_deleted'];
 
@@ -195,10 +197,27 @@
         log.scrollTop = log.scrollHeight;
       }
 
+      function keyOf(e) {
+        // Terminal events carry ids (condition_log etc.) — dedupe by that;
+        // fall back to event+timestamp so identical replays are still shown.
+        var d = e && e.data;
+        if (d && typeof d === 'object' && d.id) return 'id:' + d.id;
+        return (e ? e.event : '') + '@' + (e ? e.at : 0);
+      }
+
       function pushEvent(e) {
+        var key = keyOf(e);
+        if (seenKeys[key]) return; // already shown from history or the live seed
+        seenKeys[key] = true;
         events.push(e);
         var max = window._maxEvents || 200;
-        if (events.length > max) events.splice(0, events.length - max);
+        if (events.length > max) {
+          events.splice(0, events.length - max);
+          // Keep the dedupe map bounded to what we keep on screen.
+          var keep = {};
+          events.forEach(function (x) { keep[keyOf(x)] = true; });
+          seenKeys = keep;
+        }
         render();
       }
 
@@ -207,11 +226,22 @@
           var data = h && h.data; // SDK api() resolves to {status, ok, data}
           $('conn').textContent = data && data.upstreamConnected ? 'upstream OK' : 'upstream down (retrying)';
           $('clients').textContent = String(data ? data.clientCount : 0);
+          if (data && typeof data.storedCount === 'number') $('stored').textContent = String(data.storedCount);
           setLive(!!(data && data.upstreamConnected && window._streamOpen));
           if (!data || !data.upstreamConnected) {
             $('conn').textContent = 'upstream down · ' + (data && data.baseUrl) + ' (retrying)';
           }
         }).catch(function () { $('conn').textContent = 'health unavailable'; });
+      }
+
+      function loadHistory() {
+        return sdk.api('/api/plugins/events-log/history').then(function (h) {
+          var data = h && h.data;
+          var list = data && Array.isArray(data.events) ? data.events : [];
+          $('stored').textContent = String(list.length);
+          list.forEach(function (e) { pushEvent({ event: e.event, data: e.data, at: e.at }); });
+          if (!events.length) render(); // show the "waiting" placeholder once
+        }).catch(function () { /* stream will pick up live events anyway */ });
       }
 
       sdk.getManifest().then(function (m) {
@@ -255,13 +285,22 @@
       });
 
       $('btnClear').addEventListener('click', function () {
-        events = [];
-        render();
-        flash('Log cleared');
+        // Clear both the persisted store (server-side) and this view.
+        sdk.api('/api/plugins/events-log/history', { method: 'DELETE' }).then(function () {
+          events = [];
+          seenKeys = {};
+          render();
+          flash('Log cleared (persisted log too)');
+        }).catch(function (e) {
+          events = []; // even if the server call failed, clear the view
+          seenKeys = {};
+          render();
+          flash('cleared view, but server clear failed: ' + e.message, true);
+        });
       });
 
       buildFilters();
-      openStream();
+      loadHistory().then(openStream);
       refreshHealth();
       setInterval(refreshHealth, 10000);
     })();
