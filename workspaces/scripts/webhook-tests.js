@@ -523,6 +523,46 @@ function countOf(webhookId, status) {
     data = await res.json();
     t('F26 route rejects traversal script path -> 400', res.status === 400 && data.ok === false && Array.isArray(data.errors), JSON.stringify(data));
 
+    // ============================================================= SECTION H
+    // H: delivery-log clear — filtered + full, metadata consistency, secrets safe
+    const hClear = manager.createInbound({ name: 'Clear WH', slug: 'clear-wh', promptTemplate: 'x' });
+    t('H0 clear-wh created', hClear.ok, JSON.stringify(hClear.errors));
+    const hd1 = manager.dispatchInbound('clear-wh', { n: 1 });
+    const hd2 = manager.dispatchInbound('clear-wh', { n: 2 });
+    const hd3 = manager.dispatchInbound('ci-pipe', { n: 3 });
+    await waitDelivery(hd1.deliveryId);
+    await waitDelivery(hd2.deliveryId);
+    await waitDelivery(hd3.deliveryId);
+    const hBefore = (await (await fetch(`${base}/ci-pipe`)).json()).webhook;
+    t('H1 deliveries land on clear-wh + ci-pipe', manager.listDeliveries({ webhookId: 'clear-wh' }).length === 2 && hBefore.deliveryCount >= 1, `clear-wh=${manager.listDeliveries({ webhookId: 'clear-wh' }).length} ci=${hBefore.deliveryCount}`);
+
+    res = await fetch(`${base}/deliveries?webhookId=clear-wh`, { method: 'DELETE' });
+    data = await res.json();
+    t('H2 filtered clear -> ok + cleared exactly 2', res.status === 200 && data.ok && data.cleared === 2, JSON.stringify(data));
+    res = await fetch(`${base}/deliveries?webhookId=clear-wh`);
+    data = await res.json();
+    t('H3 filtered clear empties that webhook only', data.deliveries.length === 0, String(data.deliveries.length));
+    let hw = (await (await fetch(`${base}/clear-wh`)).json()).webhook;
+    t('H4 filtered clear resets owner count + lastDeliveryAt', hw.deliveryCount === 0 && hw.lastDeliveryAt === null, JSON.stringify({ c: hw.deliveryCount, l: hw.lastDeliveryAt }));
+    const hOther = (await (await fetch(`${base}/ci-pipe`)).json()).webhook;
+    t('H5 other webhook untouched by the filtered clear', hOther.deliveryCount >= 1 && !!hOther.lastDeliveryAt, JSON.stringify({ c: hOther.deliveryCount, l: hOther.lastDeliveryAt }));
+
+    const allBefore = await (await fetch(`${base}/deliveries`)).json();
+    res = await fetch(`${base}/deliveries`, { method: 'DELETE' });
+    data = await res.json();
+    t('H6 full clear -> ok + clears the remaining log', res.status === 200 && data.ok && data.cleared === allBefore.deliveries.length, JSON.stringify({ got: data.cleared, had: allBefore.deliveries.length }));
+    res = await fetch(`${base}/deliveries`);
+    data = await res.json();
+    t('H7 full clear empties the deliveries list', data.deliveries.length === 0, String(data.deliveries.length));
+
+    const wsH = JSON.parse(fs.readFileSync(manager.STATE_FILE, 'utf8'));
+    t('H8 persisted state has no deliveries (reload-safe)', wsH.deliveries.length === 0, String(wsH.deliveries.length));
+    t('H9 every owner metadata reset on disk', [...wsH.inbound, ...wsH.outbound].every((w) => w.deliveryCount === 0 && w.lastDeliveryAt === null), JSON.stringify([...wsH.inbound, ...wsH.outbound].map((w) => [w.slug || w.id, w.deliveryCount, w.lastDeliveryAt])));
+    t('H10 webhook definitions intact + still enabled', wsH.inbound.some((w) => w.slug === 'clear-wh' && w.enabled !== false) && wsH.inbound.some((w) => w.slug === 'ci-pipe') && wsH.outbound.some((w) => w.id === outId && w.enabled !== false), `in=${wsH.inbound.length} out=${wsH.outbound.length}`);
+    const envH = fs.readFileSync(path.join(SCRATCH, '.env'), 'utf8');
+    t('H11 .env secrets intact after both clears', envH.includes('WEBHOOK_SECRET_CLEAR_WH=') && envH.includes('WEBHOOK_SECRET_CI_PIPE='), '');
+    t('H12 no secret values anywhere in the state file', !/whsec_[A-Za-z0-9]+/.test(fs.readFileSync(manager.STATE_FILE, 'utf8')), '');
+
     srv.close();
   } catch (e) {
     results.push('FAIL harness crashed: ' + ((e && e.stack) || e));

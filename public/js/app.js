@@ -284,6 +284,7 @@
   const webhooksInboundEl = $('#webhooksInboundList');
   const webhooksOutboundEl = $('#webhooksOutboundList');
   const webhooksDeliveriesEl = $('#webhooksDeliveriesList');
+  const webhooksClearDeliveriesBtn = $('#webhooksClearDeliveries');
   const webhooksBackChat = $('#webhooksBackChat');
   const webhooksRefresh = $('#webhooksRefresh');
   const webhooksAddBtn = $('#webhooksAddBtn');
@@ -5121,6 +5122,7 @@
   function renderWhDeliveries(list) {
     webhooksDeliveriesEl.innerHTML = '';
     const recent = (list || []).slice(0, 30);
+    webhooksClearDeliveriesBtn.disabled = !(list || []).length;
     if (!recent.length) {
       webhooksDeliveriesEl.innerHTML =
         '<div class="fe-muted">No deliveries yet. Trigger an inbound webhook (or press Test) and its progress lands here.</div>';
@@ -6053,8 +6055,30 @@
   browserClickBtn.addEventListener('click', brClick);
   browserTypeBtn.addEventListener('click', brType);
   browserCloseBtn.addEventListener('click', brClose);
+  async function clearWhDeliveries() {
+    const n = webhooksData.deliveries.length;
+    if (!n) return;
+    if (!window.confirm(`Clear ${n} recorded delivery log entr${n === 1 ? 'y' : 'ies'}? Configured webhooks and their secrets stay untouched.`)) {
+      return;
+    }
+    webhooksClearDeliveriesBtn.disabled = true;
+    try {
+      const res = await fetch('/api/webhooks/deliveries', { method: 'DELETE' });
+      const r = await res.json();
+      if (!res.ok || !r.ok) throw new Error(r.error || 'clear failed');
+      webhooksData.deliveries = [];
+      renderWhDeliveries([]); // empty the list immediately
+      await loadWebhooks().catch(() => {}); // cards' delivery counters + last-delivery refresh
+      whSameToast(`Cleared ${r.cleared} delivery log entr${r.cleared === 1 ? 'y' : 'ies'}.`);
+    } catch (err) {
+      webhooksClearDeliveriesBtn.disabled = false;
+      whSameToast(`⚠️ ${err.message}`);
+    }
+  }
+
   webhooksRefresh.addEventListener('click', () => loadWebhooks());
   webhooksAddBtn.addEventListener('click', () => openWhModal(null));
+  webhooksClearDeliveriesBtn.addEventListener('click', clearWhDeliveries);
 
   channelsBtn.addEventListener('click', () => { showView('channels'); closeSidebar(); });
   channelsBackChat.addEventListener('click', () => showView('chat'));

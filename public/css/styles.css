@@ -1899,6 +1899,14 @@ html.dark .wh-secret-note { color: #6b7280; }
 html.dark .wh-mini { border-color: rgba(255,255,255,0.18); color: #d1d5db; }
 .wh-mini:hover { border-color: #2563eb; color: #2563eb; }
 html.dark .wh-mini:hover { border-color: #60a5fa; color: #60a5fa; }
+.wh-mini:disabled { opacity: 0.4; cursor: not-allowed; }
+.wh-mini:disabled:hover { border-color: #d1d5db; color: #4b5563; }
+html.dark .wh-mini:disabled:hover { border-color: rgba(255,255,255,0.18); color: #d1d5db; }
+
+/* Recent deliveries section: header row with the Clear button on the right */
+.wh-deliveries-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+}
 
 .wh-events { display: flex; gap: 0.3rem; flex-wrap: wrap; }
 .wh-event-chip {

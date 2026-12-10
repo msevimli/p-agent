@@ -64,6 +64,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const puts = [];    // PUT /api/webhooks/:id bodies
   const deletes = []; // DELETE ids
   const actions = []; // other POST actions + ids
+  const clearCalls = []; // DELETE /api/webhooks/deliveries
   const seq = { n: 0 };
 
   window.fetch = async (url, opts) => {
@@ -78,6 +79,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
           meta: { scriptsDir: '/home/hermesai/p-agent/workspaces/scripts', scriptTimeoutMs: 30000, skillTimeoutMs: 30000, runners: ['python3', 'node'], actionTypes: ['prompt', 'skill', 'script'] } });
       }
       if (base === '/deliveries') {
+        if (req.method === 'DELETE') {
+          clearCalls.push(1);
+          const n = deliveries.length;
+          deliveries = [];
+          for (const w of webhooks) { w.deliveryCount = 0; w.lastDeliveryAt = null; }
+          return json({ ok: true, cleared: n });
+        }
         return json({ ok: true, deliveries });
       }
       const m = base.match(/^\/([^/]+)(?:\/([a-z]+))?$/);
@@ -337,6 +345,26 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   click($('#splitToggleBtn')); // back to single pane (pre-split view was webhooks)
   await sleep(200);
   t('split: split closes cleanly', !$('#splitRoot').classList.contains('split-active') && !$('#splitToggleBtn').classList.contains('active') && $('#splitDivider').classList.contains('hidden') && !$('#webhooksView').classList.contains('hidden'), '');
+
+  // ---- 12) Clear deliveries ----------------------------------------------------
+  const clearBtn = $('#webhooksClearDeliveries');
+  t('clear: button sits in the Recent deliveries header', !!clearBtn && !!clearBtn.closest('.wh-deliveries-head'), '');
+  t('clear: enabled while deliveries exist', !!clearBtn && !clearBtn.disabled, `disabled=${clearBtn && clearBtn.disabled}`);
+  const confirmMsgs = [];
+  window.confirm = (m) => { confirmMsgs.push(String(m)); return false; };
+  click(clearBtn); // cancelled confirmation -> nothing happens
+  await sleep(300);
+  t('clear: cancel keeps the log + sends no request', clearCalls.length === 0 && $$('#webhooksDeliveriesList .wh-del-row').length > 0, `clearCalls=${clearCalls.length}`);
+  t('clear: confirm warning mentions webhooks stay untouched', confirmMsgs.length === 1 && confirmMsgs[0].includes('untouched'), JSON.stringify(confirmMsgs));
+  window.confirm = () => true;
+  click(clearBtn);
+  await sleep(500);
+  t('clear: DELETE /api/webhooks/deliveries called', clearCalls.length === 1, String(clearCalls.length));
+  t('clear: list empties immediately', $$('#webhooksDeliveriesList .wh-del-row').length === 0 && ($('#webhooksDeliveriesList').textContent || '').includes('No deliveries yet'), '');
+  t('clear: button disables when the list is empty', $('#webhooksClearDeliveries').disabled, '');
+  t('clear: cards show zeroed delivery counters', ($('#webhooksInboundList').textContent || '').includes('0 · last —'), ($('#webhooksInboundList').textContent || '').slice(0, 120));
+  t('clear: webhook definitions untouched', webhooks.length === 6 && webhooks.some((w) => w.id === 'owh_note') && webhooks[0].id !== 'wh_ci', `len=${webhooks.length}`);
+  t('clear: no webhook DELETE issued by the clear flow', deletes.length === 1 && deletes[0] === 'wh_ci', JSON.stringify(deletes));
 
   // ---- summary ---------------------------------------------------------------------------
   const pass = results.filter((r) => r.startsWith('PASS')).length;

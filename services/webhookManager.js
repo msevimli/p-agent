@@ -267,14 +267,35 @@ function clearDeliveries(opts) {
   const state = loadState();
   const full = !opts || (!opts.webhookId && !opts.direction);
   const prevLen = state.deliveries.length;
+  const affected = new Set();
   if (full) {
     state.deliveries = [];
   } else {
     state.deliveries = state.deliveries.filter((d) => {
-      if (opts.webhookId && d.webhookId === opts.webhookId) return false;
-      if (opts.direction && d.direction === opts.direction) return false;
-      return true;
+      const drop =
+        (opts.webhookId && d.webhookId === opts.webhookId) ||
+        (opts.direction && d.direction === opts.direction);
+      if (drop) affected.add(d.webhookId);
+      return !drop;
     });
+  }
+  // Per-webhook delivery metadata must stay consistent with the remaining log:
+  // a full clear resets every owner, a filtered clear recomputes the owners it
+  // touched from what is left. Webhook definitions/enabled/secrets untouched.
+  const owners = [...state.inbound, ...state.outbound];
+  if (full) {
+    for (const w of owners) {
+      w.lastDeliveryAt = null;
+      w.deliveryCount = 0;
+    }
+  } else {
+    for (const id of affected) {
+      const owner = owners.find((w) => w.id === id);
+      if (!owner) continue;
+      const rest = state.deliveries.filter((d) => d.webhookId === id);
+      owner.deliveryCount = rest.length;
+      owner.lastDeliveryAt = rest.length ? rest[0].at : null; // newest-first list
+    }
   }
   saveState(state);
   return { ok: true, cleared: prevLen - state.deliveries.length };
