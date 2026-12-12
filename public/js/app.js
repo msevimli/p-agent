@@ -284,6 +284,7 @@
   const webhooksInboundEl = $('#webhooksInboundList');
   const webhooksOutboundEl = $('#webhooksOutboundList');
   const webhooksDeliveriesEl = $('#webhooksDeliveriesList');
+  const webhooksDeliveriesFilter = $('#webhooksDeliveriesFilter');
   const webhooksClearDeliveriesBtn = $('#webhooksClearDeliveries');
   const webhooksBackChat = $('#webhooksBackChat');
   const webhooksRefresh = $('#webhooksRefresh');
@@ -4916,6 +4917,7 @@
   const whSecrets = new Map(); // webhookId -> revealed secret (client-side only)
   const whSameToast = channelToast; // reuse the channels toast helper
   let webhooksData = null;
+  let whNameById = new Map(); // webhookId -> name, for delivery-row owner chips
   let whRefreshOnClose = false; // set when a creation keeps the modal open
   let whScriptsDir = ''; // allowed scripts dir, from the list meta
 
@@ -4932,18 +4934,24 @@
       !webhooksDeliveriesEl.childElementCount;
     if (fresh) webhooksListLoading.classList.remove('hidden');
     try {
-      const [res, resDel] = await Promise.all([
-        fetch('/api/webhooks'),
-        fetch('/api/webhooks/deliveries'),
-      ]);
+      const res = await fetch('/api/webhooks');
       const data = await res.json();
-      const del = await resDel.json();
       if (!res.ok || !data.ok) throw new Error(data.error || 'Could not load webhooks');
+      // Populate the delivery filter BEFORE fetching the log so a stale
+      // selection (deleted webhook) is reset and the fetch uses the effective id.
+      const inbound = Array.isArray(data.inbound) ? data.inbound : [];
+      const outbound = Array.isArray(data.outbound) ? data.outbound : [];
+      populateWhDeliveriesFilter(inbound, outbound);
+      whNameById = new Map();
+      for (const w of [...inbound, ...outbound]) whNameById.set(w.id, w.name);
+      const whFilter = webhooksDeliveriesFilter.value;
+      const resDel = await fetch(`/api/webhooks/deliveries${whFilter ? `?webhookId=${encodeURIComponent(whFilter)}` : ''}`);
+      const del = await resDel.json();
       if (!resDel.ok || !del.ok) throw new Error(del.error || 'Could not load deliveries');
       webhooksListLoading.classList.add('hidden');
       webhooksData = {
-        inbound: Array.isArray(data.inbound) ? data.inbound : [],
-        outbound: Array.isArray(data.outbound) ? data.outbound : [],
+        inbound,
+        outbound,
         deliveries: Array.isArray(del.deliveries) ? del.deliveries : [],
       };
       if (data.meta && data.meta.scriptsDir) {
@@ -5119,6 +5127,27 @@
     }
   }
 
+  function populateWhDeliveriesFilter(inbound, outbound) {
+    const cur = webhooksDeliveriesFilter.value;
+    const alive = new Set([...inbound, ...outbound].map((w) => w.id));
+    webhooksDeliveriesFilter.innerHTML = '<option value="">All webhooks</option>';
+    for (const [label, list] of [['Inbound endpoints', inbound], ['Outbound endpoints', outbound]]) {
+      if (!list.length) continue;
+      const og = document.createElement('optgroup');
+      og.label = label;
+      for (const w of list) {
+        const op = document.createElement('option');
+        op.value = w.id;
+        op.textContent = w.name;
+        og.appendChild(op);
+      }
+      webhooksDeliveriesFilter.appendChild(og);
+    }
+    // A selection pointing at a webhook that no longer exists must not leak
+    // into the next fetch — the audit log keeps rows for deleted webhooks.
+    webhooksDeliveriesFilter.value = alive.has(cur) ? cur : '';
+  }
+
   function renderWhDeliveries(list) {
     webhooksDeliveriesEl.innerHTML = '';
     const recent = (list || []).slice(0, 30);
@@ -5133,6 +5162,10 @@
         const dirCls = d.direction === 'out' ? 'wh-del-out' : 'wh-del-in';
         const dirBadge = d.direction === 'out' ? 'OUT' : 'IN';
         const td = d.durationMs != null ? ` · ${d.durationMs}ms` : '';
+        const owner = whNameById.get(d.webhookId);
+        const ownerChip = owner
+          ? `<span class="wh-del-chip" title="${escapeHtml(d.webhookId)}">${escapeHtml(owner)}</span>`
+          : '';
         const status =
           d.status === 'success' ? '<span class="auto-status ok">✓</span>' :
           d.status === 'error' ? '<span class="auto-status err">✗</span>' : '<span class="auto-status">···</span>';
@@ -5145,6 +5178,7 @@
           : '';
         return `<div class="wh-del-row">
           <span class="wh-del-dir ${dirCls}">${dirBadge}</span>
+          ${ownerChip}
           <span class="auto-log-time">${when}</span>
           <span class="wh-del-event">${escapeHtml(d.event || '')}</span>
           ${status}
@@ -6058,12 +6092,14 @@
   async function clearWhDeliveries() {
     const n = webhooksData.deliveries.length;
     if (!n) return;
-    if (!window.confirm(`Clear ${n} recorded delivery log entr${n === 1 ? 'y' : 'ies'}? Configured webhooks and their secrets stay untouched.`)) {
+    const filter = webhooksDeliveriesFilter.value;
+    const scopeNote = filter ? ' in the selected filter' : '';
+    if (!window.confirm(`Clear ${n} recorded delivery log entr${n === 1 ? 'y' : 'ies'}${scopeNote}? Configured webhooks and their secrets stay untouched.`)) {
       return;
     }
     webhooksClearDeliveriesBtn.disabled = true;
     try {
-      const res = await fetch('/api/webhooks/deliveries', { method: 'DELETE' });
+      const res = await fetch(`/api/webhooks/deliveries${filter ? `?webhookId=${encodeURIComponent(filter)}` : ''}`, { method: 'DELETE' });
       const r = await res.json();
       if (!res.ok || !r.ok) throw new Error(r.error || 'clear failed');
       webhooksData.deliveries = [];
@@ -6079,6 +6115,7 @@
   webhooksRefresh.addEventListener('click', () => loadWebhooks());
   webhooksAddBtn.addEventListener('click', () => openWhModal(null));
   webhooksClearDeliveriesBtn.addEventListener('click', clearWhDeliveries);
+  webhooksDeliveriesFilter.addEventListener('change', () => loadWebhooks());
 
   channelsBtn.addEventListener('click', () => { showView('channels'); closeSidebar(); });
   channelsBackChat.addEventListener('click', () => showView('chat'));

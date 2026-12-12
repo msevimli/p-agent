@@ -78,15 +78,23 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         return json({ ok: true, inbound: webhooks.filter((w) => w.slug), outbound: webhooks.filter((w) => !w.slug),
           meta: { scriptsDir: '/home/hermesai/p-agent/workspaces/scripts', scriptTimeoutMs: 30000, skillTimeoutMs: 30000, runners: ['python3', 'node'], actionTypes: ['prompt', 'skill', 'script'] } });
       }
-      if (base === '/deliveries') {
+      if (base.split('?')[0] === '/deliveries') {
+        const whId = new URLSearchParams(base.split('?')[1] || '').get('webhookId');
         if (req.method === 'DELETE') {
-          clearCalls.push(1);
-          const n = deliveries.length;
-          deliveries = [];
-          for (const w of webhooks) { w.deliveryCount = 0; w.lastDeliveryAt = null; }
-          return json({ ok: true, cleared: n });
+          clearCalls.push(whId || '');
+          const before = deliveries.length;
+          // Drop the matching rows only (all rows when no id), then recompute
+          // the per-webhook counters like the backend does after a filtered clear.
+          deliveries = deliveries.filter((d) => (whId ? d.webhookId !== whId : false));
+          for (const w of webhooks) {
+            const own = deliveries.filter((d) => d.webhookId === w.id);
+            w.deliveryCount = own.length;
+            w.lastDeliveryAt = own.length ? Math.max(...own.map((d) => d.at)) : null;
+          }
+          return json({ ok: true, cleared: before - deliveries.length });
         }
-        return json({ ok: true, deliveries });
+        const list = whId ? deliveries.filter((d) => d.webhookId === whId) : deliveries;
+        return json({ ok: true, deliveries: list });
       }
       const m = base.match(/^\/([^/]+)(?:\/([a-z]+))?$/);
       if (m) {
@@ -193,6 +201,22 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   t('ui: outbound card shows URL + event chips', ($('#webhooksOutboundList').textContent || '').includes('notify.example') && $$('#webhooksOutboundList .wh-event-chip').map((c) => c.textContent).includes('task.error'), '');
   t('ui: delivery rows render with IN/OUT badges', $$('#webhooksDeliveriesList .wh-del-row').length === 4 && $$('#webhooksDeliveriesList .wh-del-in').length === 2 && $$('#webhooksDeliveriesList .wh-del-out').length === 2, `${$$('#webhooksDeliveriesList .wh-del-row').length}`);
   t('ui: delivery summary + sessionId visible', ($('#webhooksDeliveriesList').textContent || '').includes('wh-acme') && ($('#webhooksDeliveriesList').textContent || '').includes('3 attempts'), '');
+
+  // ---- 1b) deliveries filter -----------------------------------------------------
+  const filterSel = $('#webhooksDeliveriesFilter');
+  t('dlv: filter select sits in the Recent deliveries header', !!filterSel && !!filterSel.closest('.wh-deliveries-head'), '');
+  const filterOpts = [...(filterSel ? filterSel.options : [])].map((o) => o.value);
+  t('dlv: filter lists every webhook (in + out groups)', filterOpts.join(',') === ',wh_ci,wh_deploy,owh_note', filterOpts.join(','));
+  t('dlv: delivery rows carry the owning webhook chip', $$('#webhooksDeliveriesList .wh-del-chip').length === 4 && ($('#webhooksDeliveriesList').textContent || '').includes('CI Pipeline') && ($('#webhooksDeliveriesList').textContent || '').includes('Notify server'), `${$$('#webhooksDeliveriesList .wh-del-chip').length}`);
+  filterSel.value = 'owh_note';
+  change(filterSel);
+  await sleep(400);
+  t('dlv: selecting a webhook refetches with webhookId and keeps only its rows', $$('#webhooksDeliveriesList .wh-del-row').length === 2 && $$('#webhooksDeliveriesList .wh-del-out').length === 2, `${$$('#webhooksDeliveriesList .wh-del-row').length}`);
+  t('dlv: filtered view hides other webhooks rows', !($('#webhooksDeliveriesList').textContent || '').includes('deploy ok'), '');
+  filterSel.value = '';
+  change(filterSel);
+  await sleep(400);
+  t('dlv: resetting the filter restores all rows', $$('#webhooksDeliveriesList .wh-del-row').length === 4, `${$$('#webhooksDeliveriesList .wh-del-row').length}`);
 
   // ---- 2) secret handling ------------------------------------------------------
   t('ui: secret masked by default', ($('#webhooksInboundList').textContent || '').includes('whsec_••••••'), '');
@@ -346,20 +370,35 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await sleep(200);
   t('split: split closes cleanly', !$('#splitRoot').classList.contains('split-active') && !$('#splitToggleBtn').classList.contains('active') && $('#splitDivider').classList.contains('hidden') && !$('#webhooksView').classList.contains('hidden'), '');
 
-  // ---- 12) Clear deliveries ----------------------------------------------------
+  // ---- 12) Clear deliveries (filtered scope + full) -------------------------
   const clearBtn = $('#webhooksClearDeliveries');
   t('clear: button sits in the Recent deliveries header', !!clearBtn && !!clearBtn.closest('.wh-deliveries-head'), '');
   t('clear: enabled while deliveries exist', !!clearBtn && !clearBtn.disabled, `disabled=${clearBtn && clearBtn.disabled}`);
+  const clearFilter = $('#webhooksDeliveriesFilter');
+  clearFilter.value = 'owh_note';
+  change(clearFilter);
+  await sleep(400);
+  t('clear: filter active before the scoped clear', $$('#webhooksDeliveriesList .wh-del-row').length === 2, `${$$('#webhooksDeliveriesList .wh-del-row').length}`);
   const confirmMsgs = [];
   window.confirm = (m) => { confirmMsgs.push(String(m)); return false; };
   click(clearBtn); // cancelled confirmation -> nothing happens
   await sleep(300);
-  t('clear: cancel keeps the log + sends no request', clearCalls.length === 0 && $$('#webhooksDeliveriesList .wh-del-row').length > 0, `clearCalls=${clearCalls.length}`);
-  t('clear: confirm warning mentions webhooks stay untouched', confirmMsgs.length === 1 && confirmMsgs[0].includes('untouched'), JSON.stringify(confirmMsgs));
+  t('clear: cancel keeps the log + sends no request', clearCalls.length === 0 && $$('#webhooksDeliveriesList .wh-del-row').length === 2, `clearCalls=${clearCalls.length}`);
+  t('clear: confirm warning names the scope + webhooks stay untouched', confirmMsgs.length === 1 && confirmMsgs[0].includes('selected filter') && confirmMsgs[0].includes('untouched'), JSON.stringify(confirmMsgs));
   window.confirm = () => true;
   click(clearBtn);
   await sleep(500);
-  t('clear: DELETE /api/webhooks/deliveries called', clearCalls.length === 1, String(clearCalls.length));
+  t('clear: scoped DELETE sends webhookId', clearCalls.length === 1 && clearCalls[0] === 'owh_note', JSON.stringify(clearCalls));
+  t('clear: filtered view empties after the scoped clear', $$('#webhooksDeliveriesList .wh-del-row').length === 0 && !($('#webhooksDeliveriesList').textContent || '').includes('Notify server'), `${$$('#webhooksDeliveriesList .wh-del-row').length}`);
+  t('clear: scoped clear zeroes only the affected card counter', ($('#webhooksOutboundList').textContent || '').includes('Notify server') && ($('#webhooksOutboundList').textContent || '').includes('0 · last —'), '');
+  t('clear: other webhooks counters untouched by the scoped clear', ($('#webhooksInboundList [data-wh-id="wh_deploy"]').textContent || '').includes('1 · last'), ($('#webhooksInboundList [data-wh-id="wh_deploy"]').textContent || '').slice(0, 80));
+  clearFilter.value = '';
+  change(clearFilter);
+  await sleep(400);
+  t('clear: unfiltered view shows the remaining rows', $$('#webhooksDeliveriesList .wh-del-row').length === 2, `${$$('#webhooksDeliveriesList .wh-del-row').length}`);
+  click(clearBtn);
+  await sleep(500);
+  t('clear: full DELETE /api/webhooks/deliveries called', clearCalls.length === 2 && clearCalls[1] === '', JSON.stringify(clearCalls));
   t('clear: list empties immediately', $$('#webhooksDeliveriesList .wh-del-row').length === 0 && ($('#webhooksDeliveriesList').textContent || '').includes('No deliveries yet'), '');
   t('clear: button disables when the list is empty', $('#webhooksClearDeliveries').disabled, '');
   t('clear: cards show zeroed delivery counters', ($('#webhooksInboundList').textContent || '').includes('0 · last —'), ($('#webhooksInboundList').textContent || '').slice(0, 120));

@@ -1225,7 +1225,12 @@
           <div id="webhooksOutboundList"></div>
           <div class="wh-section-title wh-deliveries-head">
             <span>Recent deliveries</span>
-            <button type="button" id="webhooksClearDeliveries" class="wh-mini" disabled title="Clear all recorded delivery logs — configured webhooks and their secrets stay untouched">Clear</button>
+            <span class="wh-deliveries-actions">
+              <select id="webhooksDeliveriesFilter" class="wh-filter" title="Filter deliveries by webhook" aria-label="Filter deliveries by webhook">
+                <option value="">All webhooks</option>
+              </select>
+              <button type="button" id="webhooksClearDeliveries" class="wh-mini" disabled title="Clear recorded delivery logs — configured webhooks and their secrets stay untouched">Clear</button>
+            </span>
           </div>
           <div id="webhooksDeliveriesList"></div>
         </div>
