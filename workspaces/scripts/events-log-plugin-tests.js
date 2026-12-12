@@ -11,6 +11,8 @@
  *      "Max events to keep" cap (2000 real events are retained exactly).
  *   3. Auto-reconnect with exponential backoff after the upstream server
  *      dies, plus a settings reload (new baseUrl) taking effect.
+ *   4. DELETE /history clears records AND the /stream recentByType seed —
+ *      a page refresh must not resurrect cleared events.
  *
  * The plugin entry is loaded in-process exactly like pluginManager.loadEntry
  * does (require + register(ctx)); storage is redirected to scratch via
@@ -169,6 +171,34 @@ const health = (base) => getJson(base, '/api/plugins/events-log/health');
 // ---------------------------------------------------------------------------
 // tests
 // ---------------------------------------------------------------------------
+
+// Connects a /stream client and collects parsed SSE frames for a fixed window
+// (an SSE connection never ends on its own — resolving on 'end' would hang).
+function connectStream(base, windowMs = 350) {
+  return new Promise((resolve, reject) => {
+    const req = http.get(`${base}/api/plugins/events-log/stream`, (res) => {
+      res.setEncoding('utf8');
+      let buf = '';
+      const frames = [];
+      const done = () => { req.destroy(); resolve({ req, frames }); };
+      const timer = setTimeout(done, windowMs);
+      res.on('data', (chunk) => {
+        buf += chunk;
+        let i;
+        while ((i = buf.indexOf('\n\n')) !== -1) {
+          const block = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          const em = block.match(/^event: (.+)$/m);
+          const dm = block.match(/^data: (.*)$/m);
+          if (em) frames.push({ event: em[1], data: dm ? dm[1] : '' });
+        }
+      });
+      res.on('end', () => { clearTimeout(timer); done(); });
+      res.on('error', (e) => { clearTimeout(timer); req.destroy(); reject(e); });
+    });
+    req.on('error', reject);
+  });
+}
 
 async function testBackgroundCaptureAndPersistence() {
   console.log('\n[1] background capture + disk persistence with 0 clients');
@@ -343,6 +373,61 @@ async function testReconnectBackoffAndSettingsReload() {
   }
 }
 
+async function testClearKillsStreamSeed() {
+  console.log('\n[4] DELETE /history must kill the /stream seed (page-refresh resurrection)');
+  const store = path.join(SCRATCH, 'store4.json');
+  process.env.PLUGIN_EVENTS_LOG_FILE = store;
+
+  const up = makeUpstream('up4');
+  await up.listen();
+  const ctx = makeCtx({ baseUrl: up.url, maxEvents: 50 });
+  const plugin = loadPlugin();
+  const hb = await mount(plugin.register(ctx));
+  try {
+    await waitFor('upstream connected', async () => (await health(hb.base)).upstreamConnected, 10000);
+
+    await up.sendEvent('condition_log', { id: 'c1', message: 'zone tested' });
+    await up.sendEvent('alert', { id: 'a1', message: 'alert one' });
+    await up.sendEvent('paper_bot', { id: 'p1', status: 'closed' });
+    await waitFor('storedCount === 3', async () => (await health(hb.base)).storedCount === 3, 10000);
+
+    // A client connecting BEFORE the clear sees the recentByType seed — the
+    // intended "fresh page is not blank" behavior.
+    const before = await connectStream(hb.base);
+    t('pre-clear stream seeds last event per type', before.frames.length === 3 && before.frames.some((f) => f.event === 'alert'), JSON.stringify(before.frames.map((f) => f.event)));
+
+    const del = await fetch(`${hb.base}/api/plugins/events-log/history`, { method: 'DELETE' });
+    const delBody = await del.json();
+    t('DELETE /history reports cleared 3', delBody.ok && delBody.cleared === 3, JSON.stringify(delBody));
+
+    const h = await health(hb.base);
+    t('health: storedCount 0 after clear', h.storedCount === 0, JSON.stringify(h));
+    t('health: recentByType empty after clear', Array.isArray(h.recentByType) && h.recentByType.length === 0, JSON.stringify(h.recentByType));
+
+    const onDisk = await waitFor('empty store persisted', () => {
+      try {
+        const d = JSON.parse(fs.readFileSync(store, 'utf8'));
+        return d && Array.isArray(d.events) && d.events.length === 0 ? d : null;
+      } catch { return null; }
+    }, 5000);
+    t('persisted store is empty after clear', !!onDisk);
+
+    // A client connecting AFTER the clear (the page-refresh case) must NOT be
+    // re-seeded with the cleared history. This is the exact resurrection bug.
+    const after = await connectStream(hb.base);
+    t('post-clear stream sends no resurrected seeds', after.frames.length === 0, JSON.stringify(after.frames.map((f) => f.event)));
+
+    // The live feed keeps working after the clear — new events still flow.
+    await up.sendEvent('alert', { id: 'a2', message: 'fresh after clear' });
+    await waitFor('new event stored after clear', async () => (await health(hb.base)).storedCount === 1, 10000);
+    t('live events still recorded after the clear', true);
+  } finally {
+    plugin.onDisable();
+    await hb.close();
+    await up.close();
+  }
+}
+
 // ---------------------------------------------------------------------------
 
 (async () => {
@@ -350,6 +435,7 @@ async function testReconnectBackoffAndSettingsReload() {
     await testBackgroundCaptureAndPersistence();
     await testKeepAliveFilteringAndCap();
     await testReconnectBackoffAndSettingsReload();
+    await testClearKillsStreamSeed();
   } catch (e) {
     failures += 1;
     console.log(`\nSUITE ERROR: ${e.message}\n${e.stack}`);

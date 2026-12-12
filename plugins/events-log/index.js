@@ -283,6 +283,9 @@ module.exports = {
     router.delete('/history', (_req, res) => {
       const cleared = records.length;
       records = [];
+      // The /stream seed must go too, or a page refresh resurrects the
+      // cleared history (one record per event type comes back).
+      recentByType.clear();
       schedulePersist(true);
       res.json({ ok: true, cleared });
     });
