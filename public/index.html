@@ -6,13 +6,48 @@
   <title>p-agent — Local AI Agent</title>
 
   <!-- Tailwind (Play CDN) -->
-  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- darkMode:'class' is REQUIRED: the Play CDN defaults to 'media', which
+       makes every `dark:` utility follow the OS prefers-color-scheme instead
+       of the .dark class the theme toggle flips — the toggle would appear
+       dead on light-mode devices.
+       Set through `window.tailwind` — NEVER the bare `tailwind.config = ...`
+       shorthand: that throws ReferenceError in strict/module contexts (e.g.
+       inline scripts rewritten by Cloudflare), which kills the config. The
+       config is assigned BOTH before and after the CDN script so any script
+       reordering still lands it; the Play CDN hot-reapplies config changes. -->
+  <script data-cfasync="false">
+    (function () { try {
+      window.tailwind = window.tailwind || {};
+      (window.tailwind.config = window.tailwind.config || {}).darkMode = 'class';
+    } catch (e) {} })();
+  </script>
+  <script data-cfasync="false" src="https://cdn.tailwindcss.com"></script>
+  <script data-cfasync="false">
+    (function () { try {
+      window.tailwind = window.tailwind || {};
+      (window.tailwind.config = window.tailwind.config || {}).darkMode = 'class';
+    } catch (e) {} })();
+  </script>
   <!-- Markdown + syntax highlighting -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/styles/github-dark.min.css" />
-  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script data-cfasync="false" src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+  <script data-cfasync="false" src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
 
   <link rel="stylesheet" href="/css/styles.css" />
+  <!-- Theme bootstrap: applies BEFORE first paint so there is no light flash
+       and the theme works even if app.js never runs (e.g. a CDN script is
+       blocked behind the Cloudflare tunnel). Default = dark. localStorage is
+       wrapped in try/catch: in storage-blocked contexts (private mode,
+       sandboxed/proxied origins) a SecurityError here must not kill the app. -->
+  <script data-cfasync="false">
+    (function () {
+      var stored = null;
+      try { stored = localStorage.getItem('plife-theme'); } catch (e) {}
+      var dark = stored !== 'light'; /* default: dark */
+      document.documentElement.classList.toggle('dark', dark);
+      try { document.documentElement.style.colorScheme = dark ? 'dark' : 'light'; } catch (e) {}
+    })();
+  </script>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🤖</text></svg>" />
 </head>
 <body class="h-screen overflow-hidden bg-gray-50 text-gray-900 dark:bg-[#131314] dark:text-gray-100 font-sans">
@@ -1498,6 +1533,6 @@
     </div><!-- /main column -->
   </div>
 
-  <script src="/js/app.js"></script>
+  <script data-cfasync="false" src="/js/app.js"></script>
 </body>
 </html>

@@ -374,15 +374,21 @@
   });
 
   // ------------------------------------------------------------- theme
+  // localStorage is wrapped in try/catch: in storage-blocked contexts
+  // (private mode, sandboxed/proxied origins behind e.g. Cloudflare) a
+  // SecurityError must not dead-stop the toggle or boot.
   function applyTheme(dark) {
     document.documentElement.classList.toggle('dark', dark);
+    try { document.documentElement.style.colorScheme = dark ? 'dark' : 'light'; } catch (e) {}
     $('#themeIcon').textContent = dark ? '☀️' : '🌙';
-    localStorage.setItem('plife-theme', dark ? 'dark' : 'light');
+    try { localStorage.setItem('plife-theme', dark ? 'dark' : 'light'); } catch (e) {}
   }
   $('#themeToggle').addEventListener('click', () =>
     applyTheme(!document.documentElement.classList.contains('dark'))
   );
-  applyTheme(localStorage.getItem('plife-theme') !== 'light');
+  let storedTheme = null;
+  try { storedTheme = localStorage.getItem('plife-theme'); } catch (e) {}
+  applyTheme(storedTheme !== 'light'); /* default: dark */
 
   // ------------------------------------------------------------- sidebar
   function openSidebar() {

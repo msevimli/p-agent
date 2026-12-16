@@ -1,5 +1,10 @@
 /* plife — custom styles layered on top of Tailwind */
 
+/* Native UI (scrollbars, form controls, autofill) follows the theme class.
+   Default is dark: <html class="dark"> and the JS bootstrap default to it. */
+html { color-scheme: light; }
+html.dark { color-scheme: dark; }
+
 /* Mobile: dynamic viewport height. 100vh on phones includes the part of the
    screen covered by the browser URL bar, so the app (and the compose box in
    particular) renders taller than the visible area and overflows downward.
